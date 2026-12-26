@@ -71,8 +71,10 @@ are keys rather than flags you have to quit and retype:
 
 The header names only the filters that are actually on, so an unnarrowed search
 says nothing and the line's presence is itself the signal. The bindings use `transform-header` and
-`become`, so they want a reasonably recent fzf — 0.38 or newer, and 0.74 is what
-this was tested against. Without fzf at all, results are printed instead.
+`become`, so they want a reasonably recent fzf — 0.38 or newer, and 0.74 and
+0.77 are what this was tested against. Release archives bundle one, so this
+only matters for a build from source. Without fzf at all, results are printed
+instead.
 
 ### Reading results
 
@@ -546,13 +548,31 @@ search rather than filtering what is already on screen.
 ## Install
 
 ```sh
+curl -fsSL https://dsasante1.github.io/cs-search/install.sh | sh
+```
+
+That downloads the latest release for Linux (x86_64, arm64) or macOS (Intel,
+Apple Silicon), checks it against its published SHA-256, unpacks it into
+`~/.local/share/cs-search` and links `~/.local/bin/cs` to it. Nothing else is
+needed: the binary is static, and the archive carries the fzf the picker was
+tested with. That fzf stays beside `cs`, off your `PATH`, so an fzf you already
+have is neither replaced nor shadowed. Running the same command again upgrades;
+deleting that directory and the link uninstalls. The archives are also on the
+[releases page](https://github.com/dsasante1/cs-search/releases) for unpacking
+by hand — on macOS, one downloaded through a browser is quarantined by
+Gatekeeper until `xattr -d com.apple.quarantine cs fzf`, because the binaries
+are not signed.
+
+From source, with a Rust toolchain:
+
+```sh
 cargo install --git https://github.com/dsasante1/cs-search --locked
 ```
 
 That builds the tip of `main`; add `--tag v0.2.0` for a tagged release instead,
-or run `cargo install --path .` from a clone. Either way it needs a Rust
-toolchain. The crate is not on crates.io: the name `cs` is already taken there,
-so `cargo install cs` installs something else entirely.
+or run `cargo install --path .` from a clone. Built this way, `cs` uses the fzf
+on your `PATH`. The crate is not on crates.io: the name `cs` is already taken
+there, so `cargo install cs` installs something else entirely.
 
 The binary reads `$CLAUDE_HOME` (default `~/.claude`), so you can point it at a
 copy of the history for testing:
@@ -567,7 +587,14 @@ account. A caller already pointed at an account by that variable would otherwise
 be answered out of a different login's history — a wrong answer that looks like
 a right one. `CLAUDE_HOME` still wins where both are set.
 
-`cs -i` shells out to `fzf`; nothing else is required at runtime.
+`cs -i` shells out to fzf: the one beside the `cs` binary if a release archive
+put one there, otherwise whichever is on `PATH`. Nothing else is required at
+runtime.
+
+Releases are cut by pushing a `v*` tag matching `Cargo.toml`'s version:
+`.github/workflows/release.yml` tests, builds static binaries, bundles each
+with the fzf version pinned in that workflow (verified against fzf's published
+checksums by `scripts/package.sh`), and publishes them.
 
 ## How it works
 
@@ -723,7 +750,8 @@ makes the suite fail.
 | `src/output.rs` | flat, grouped and JSON rendering; colour and highlighting |
 | `tests/cli.rs` | end-to-end tests against a synthetic corpus |
 | `examples/demo_corpus.rs` | a larger made-up corpus for demos and the site recording |
-| `site/` | the website: `index.html`, the VHS tape and `record.sh` that rebuilds the GIF |
+| `scripts/package.sh` | a release archive: the binary plus a checksum-verified fzf |
+| `site/` | the website: `index.html`, `install.sh`, the VHS tape and `record.sh` that rebuilds the GIF |
 
 ## License
 

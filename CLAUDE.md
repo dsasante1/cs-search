@@ -1,7 +1,8 @@
 # CLAUDE.md
 
 `cs` — a Rust CLI that searches Claude Code conversation history (`~/.claude/projects/**/*.jsonl`
-plus `~/.claude/history.jsonl`). Single binary, no runtime deps except `fzf` for the picker.
+plus `~/.claude/history.jsonl`). Single binary, no runtime deps except `fzf` for the picker,
+which release archives bundle beside the binary (`interactive::fzf_program`).
 
 **Read `README.md` first for user-facing behaviour.** It is long and current: every subcommand,
 flag, output rendering and design rationale is there. This file covers only what the README does
@@ -10,7 +11,7 @@ not: how to work on the code.
 ## Commands
 
 ```sh
-cargo test                   # 213 unit + 158 integration, ~0.5s, no network or fixtures
+cargo test                   # 216 unit + 158 integration, ~0.5s, no network or fixtures
 cargo clippy --all-targets   # kept clean
 cargo fmt                    # rustfmt.toml sets use_small_heuristics = "Max"; keep it clean
 cargo test <substring>       # test names are sentences, so this reads well

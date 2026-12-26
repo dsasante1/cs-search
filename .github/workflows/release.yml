@@ -1,0 +1,60 @@
+# On a version tag: test, build static binaries for Linux and macOS, bundle
+# each with the pinned fzf (scripts/package.sh), and publish a GitHub release.
+# site/install.sh downloads from the latest release, so tagging is releasing.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  # The fzf every archive ships. The picker needs 0.38+; bump deliberately,
+  # after running the picker against the new version.
+  FZF_VERSION: 0.77.0
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, fzf: linux_amd64, test: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, fzf: linux_arm64, test: true }
+          - { target: aarch64-apple-darwin, os: macos-latest, fzf: darwin_arm64, test: true }
+          - { target: x86_64-apple-darwin, os: macos-latest, fzf: darwin_amd64, test: false }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches Cargo.toml
+        run: |
+          want="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [ "$want" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $want"; exit 1; }
+      - run: rustup target add ${{ matrix.target }}
+      - if: matrix.test
+        run: cargo test --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: scripts/package.sh ${{ matrix.target }} ${{ matrix.fzf }} "$FZF_VERSION" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
