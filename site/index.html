@@ -67,13 +67,6 @@
   .card p { margin: 0 0 12px; color: var(--muted); font-size: 15px; }
   .card pre { font-size: 13px; padding: 10px 12px; }
 
-  table { border-collapse: collapse; width: 100%; max-width: 680px; font-variant-numeric: tabular-nums; }
-  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
-  th { color: var(--muted); font-weight: 600; font-size: 14px; }
-  th.n { text-align: right; }
-  td.n { text-align: right; font-family: var(--mono); }
-  td.fast { color: var(--accent2); font-weight: 600; }
-
   .keys { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; }
   .keys dt { font-family: var(--mono); font-size: 14px; }
   .keys dd { margin: 0; color: var(--muted); }
@@ -192,25 +185,6 @@
         <pre><code>cs -s 7d -b ui-overhaul 'divider'</code></pre>
       </div>
     </div>
-  </section>
-
-  <section id="speed">
-    <h2>Fast enough to search as you type</h2>
-    <p>It replaced a bash + ripgrep + jq script. Measured on a 338&nbsp;MB, 254-session history,
-      best of three:</p>
-    <table>
-      <thead><tr><th scope="col"></th><th scope="col" class="n">shell version</th><th scope="col" class="n">cs</th></tr></thead>
-      <tbody>
-        <tr><td>common term (<code>database</code>)</td><td class="n">3.22s</td><td class="n fast">0.16s</td></tr>
-        <tr><td>rare term (<code>ALTER TABLE</code>)</td><td class="n">1.80s</td><td class="n fast">0.24s</td></tr>
-        <tr><td>including tool calls (<code>-t</code>)</td><td class="n">40.8s</td><td class="n fast">0.28s</td></tr>
-        <tr><td>listing sessions</td><td class="n">4.79s</td><td class="n fast">0.03s</td></tr>
-        <tr><td>no match anywhere</td><td class="n fast">0.09s</td><td class="n">0.28s</td></tr>
-      </tbody>
-    </table>
-    <p class="note">The last row is slower on purpose: <code>cs</code> decodes any line it can't
-      rule out rather than risk missing a match. The
-      <a href="https://github.com/dsasante1/cs-search#how-it-works">README explains why</a>.</p>
   </section>
 
   <section id="local">
