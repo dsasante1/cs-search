@@ -1,6 +1,8 @@
 # cs
 
 Search your Claude Code conversation history across every session and project.
+It reads the transcripts on your own disk and sends nothing anywhere.
+Website: <https://dsasante1.github.io/cs-search/>
 
 ```
 cs 'stripe webhook'              # opens the picker on a terminal; prints rows when piped
@@ -544,8 +546,13 @@ search rather than filtering what is already on screen.
 ## Install
 
 ```sh
-cargo install --path .
+cargo install --git https://github.com/dsasante1/cs-search --locked
 ```
+
+That builds the tip of `main`; add `--tag v0.2.0` for a tagged release instead,
+or run `cargo install --path .` from a clone. Either way it needs a Rust
+toolchain. The crate is not on crates.io: the name `cs` is already taken there,
+so `cargo install cs` installs something else entirely.
 
 The binary reads `$CLAUDE_HOME` (default `~/.claude`), so you can point it at a
 copy of the history for testing:
@@ -715,3 +722,13 @@ makes the suite fail.
 | `src/picker.rs` | filter state shared with fzf's key bindings |
 | `src/output.rs` | flat, grouped and JSON rendering; colour and highlighting |
 | `tests/cli.rs` | end-to-end tests against a synthetic corpus |
+| `examples/demo_corpus.rs` | a larger made-up corpus for demos and the site recording |
+| `site/` | the website: `index.html`, the VHS tape and `record.sh` that rebuilds the GIF |
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Unless you explicitly state
+otherwise, any contribution intentionally submitted for inclusion in this work,
+as defined in the Apache-2.0 license, shall be dual licensed as above, without
+any additional terms or conditions.

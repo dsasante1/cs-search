@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cs-search: search your Claude Code history</title>
+<meta name="description" content="A fast command-line search across every Claude Code conversation you have had, in every project. Reads local files only.">
+<meta property="og:title" content="cs-search: search your Claude Code history">
+<meta property="og:description" content="Find any past Claude Code conversation from the terminal. Local, fast, one binary.">
+<meta property="og:image" content="https://dsasante1.github.io/cs-search/demo.gif">
+<meta name="color-scheme" content="dark light">
+<style>
+  :root {
+    --bg: #1e1e2e; --panel: #181825; --line: #313244; --text: #cdd6f4;
+    --muted: #a6adc8; --accent: #f38ba8; --accent2: #94e2d5; --code: #11111b;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #eff1f5; --panel: #e6e9ef; --line: #ccd0da; --text: #4c4f69;
+      --muted: #6c6f85; --accent: #d20f39; --accent2: #179299; --code: #dce0e8;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 var(--sans); }
+  main, header, footer { max-width: 980px; margin: 0 auto; padding: 0 20px; }
+  a { color: var(--accent2); }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent2); outline-offset: 2px; }
+  code, pre { font-family: var(--mono); font-size: 0.9em; }
+  code { background: var(--panel); padding: 0.1em 0.35em; border-radius: 4px; }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px;
+        padding: 14px 16px; overflow-x: auto; line-height: 1.5; margin: 0; }
+  pre code { background: none; padding: 0; }
+  .c { color: var(--muted); }
+
+  nav { display: flex; justify-content: space-between; align-items: center; padding: 18px 0; }
+  nav .mark { font: 700 20px var(--mono); color: var(--text); text-decoration: none; }
+  nav .mark span { color: var(--accent); }
+  nav ul { list-style: none; display: flex; gap: 20px; margin: 0; padding: 0; }
+  nav ul a { color: var(--muted); text-decoration: none; }
+  nav ul a:hover { color: var(--text); }
+
+  .hero { padding: 40px 0 24px; }
+  h1 { font-size: clamp(32px, 5vw, 48px); line-height: 1.1; margin: 0 0 16px; letter-spacing: -0.02em; }
+  .lede { font-size: 20px; color: var(--muted); max-width: 680px; margin: 0 0 28px; }
+  .install { display: flex; align-items: stretch; max-width: 680px; }
+  .install pre { flex: 1; border-radius: 8px 0 0 8px; white-space: pre; }
+  .install button { font: 600 14px var(--sans); background: var(--line); color: var(--text);
+        border: 1px solid var(--line); border-left: 0; border-radius: 0 8px 8px 0; padding: 0 16px;
+        cursor: pointer; min-width: 76px; }
+  .install button:hover { background: var(--panel); }
+  .note { color: var(--muted); font-size: 15px; margin: 10px 0 0; }
+
+  .demo { margin: 36px 0 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+          background: #1e1e2e; }
+  .demo img { display: block; width: 100%; height: auto; }
+  .caption { color: var(--muted); font-size: 15px; margin: 0 0 8px; }
+
+  section { padding: 36px 0; border-top: 1px solid var(--line); }
+  section:first-of-type { border-top: 0; }
+  h2 { font-size: 26px; margin: 0 0 18px; letter-spacing: -0.01em; }
+  h3 { font: 600 16px var(--mono); margin: 0 0 6px; color: var(--accent2); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  .card p { margin: 0 0 12px; color: var(--muted); font-size: 15px; }
+  .card pre { font-size: 13px; padding: 10px 12px; }
+
+  table { border-collapse: collapse; width: 100%; max-width: 680px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 14px; }
+  th.n { text-align: right; }
+  td.n { text-align: right; font-family: var(--mono); }
+  td.fast { color: var(--accent2); font-weight: 600; }
+
+  .keys { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; }
+  .keys dt { font-family: var(--mono); font-size: 14px; }
+  .keys dd { margin: 0; color: var(--muted); }
+  kbd { font: 13px var(--mono); background: var(--panel); border: 1px solid var(--line);
+        border-bottom-width: 2px; border-radius: 4px; padding: 1px 6px; }
+
+  ul.plain { padding-left: 20px; }
+  ul.plain li { margin-bottom: 8px; }
+  footer { padding: 32px 20px 48px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); }
+
+  @media (max-width: 600px) {
+    nav ul { gap: 14px; font-size: 15px; }
+    .install { flex-direction: column; }
+    .install pre { border-radius: 8px 8px 0 0; white-space: pre-wrap; word-break: break-all; }
+    .install button { border-left: 1px solid var(--line); border-top: 0; border-radius: 0 0 8px 8px; padding: 10px; }
+    .keys { grid-template-columns: 1fr; }
+    .keys dd { margin-bottom: 8px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <nav aria-label="Main">
+    <a class="mark" href="./">cs<span>-search</span></a>
+    <ul>
+      <li><a href="#tour">Tour</a></li>
+      <li><a href="#speed">Speed</a></li>
+      <li><a href="https://github.com/dsasante1/cs-search#readme">Docs</a></li>
+      <li><a href="https://github.com/dsasante1/cs-search">GitHub</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main>
+  <div class="hero">
+    <h1>Find that conversation you had with Claude Code.</h1>
+    <p class="lede"><code>cs</code> searches every Claude Code session you've had, across every
+      project, from the terminal. It's a single Rust binary that reads the transcripts already on
+      your disk.</p>
+    <div class="install">
+      <pre id="install-cmd"><code>cargo install --git https://github.com/dsasante1/cs-search --locked</code></pre>
+      <button type="button" id="copy" aria-label="Copy install command">Copy</button>
+    </div>
+    <p class="note">Needs a Rust toolchain. <a href="https://github.com/junegunn/fzf">fzf</a> 0.38
+      or newer enables the interactive picker; without it, results are printed instead.</p>
+
+    <figure class="demo">
+      <img src="demo.gif" width="1200" height="640"
+           alt="A terminal running cs 'rate limit'. A picker lists matching messages with a preview of the session. Typing a new word re-runs the search, keys switch between your own messages and tool calls, then cs history and cs files summarise the topic.">
+    </figure>
+    <p class="caption">Recorded against an invented demo corpus, regenerated by
+      <code>site/record.sh</code>.</p>
+  </div>
+
+  <section id="search">
+    <h2>A search that keeps going</h2>
+    <p>On a terminal, <code>cs 'pattern'</code> opens a picker. Typing <strong>re-runs the
+      search</strong> rather than filtering the list you started with, so a first guess that was
+      too narrow is not a dead end. Filters are keys, not flags you have to quit and retype:</p>
+    <dl class="keys">
+      <dt><kbd>enter</kbd></dt><dd>open the session at the match, in a pager</dd>
+      <dt><kbd>alt-enter</kbd></dt><dd>resume that session in Claude Code</dd>
+      <dt><kbd>alt-t</kbd> <kbd>alt-h</kbd> <kbd>alt-s</kbd></dt><dd>include tool calls, thinking, subagent messages</dd>
+      <dt><kbd>alt-r</kbd></dt><dd>cycle role: any → you → the assistant</dd>
+      <dt><kbd>alt-x</kbd></dt><dd>show the turns either side of the match</dd>
+      <dt><kbd>alt-p</kbd></dt><dd>narrow to the project under the cursor</dd>
+    </dl>
+    <p>Piped, it prints one line per match, or one JSON object per match with
+      <code>--json</code>, so it fits into scripts.</p>
+  </section>
+
+  <section id="tour">
+    <h2>More than search</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>cs history</h3>
+        <p>When a topic started, and when it stopped.</p>
+        <pre><code>cs history 'django-celery'</code></pre>
+      </div>
+      <div class="card">
+        <h3>cs files</h3>
+        <p>Which sessions touched a file, and when.</p>
+        <pre><code>cs files 'settings/base.py'</code></pre>
+      </div>
+      <div class="card">
+        <h3>cs handoff</h3>
+        <p>Where a session left off: its shape, and how it ended.</p>
+        <pre><code>cs handoff 3f2a1b9c</code></pre>
+      </div>
+      <div class="card">
+        <h3>cs related</h3>
+        <p>Other sessions about the same thing, matched by the rare words they share.</p>
+        <pre><code>cs related 3f2a1b9c</code></pre>
+      </div>
+      <div class="card">
+        <h3>cs activity</h3>
+        <p>Where the month went, by day and project.</p>
+        <pre><code>cs activity -s 30d</code></pre>
+      </div>
+      <div class="card">
+        <h3>cs stats</h3>
+        <p>Models, tokens and cache use, for everything or for one session.</p>
+        <pre><code>cs stats -P myproject</code></pre>
+      </div>
+      <div class="card">
+        <h3>cs show / export</h3>
+        <p>One session as a readable transcript, or as Markdown, self-contained HTML or JSONL.</p>
+        <pre><code>cs export 3f2a1b9c --format md</code></pre>
+      </div>
+      <div class="card">
+        <h3>Narrowing</h3>
+        <p>By date range, git branch, project, role, or only the prompts you typed.</p>
+        <pre><code>cs -s 7d -b ui-overhaul 'divider'</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="speed">
+    <h2>Fast enough to search as you type</h2>
+    <p>It replaced a bash + ripgrep + jq script. Measured on a 338&nbsp;MB, 254-session history,
+      best of three:</p>
+    <table>
+      <thead><tr><th scope="col"></th><th scope="col" class="n">shell version</th><th scope="col" class="n">cs</th></tr></thead>
+      <tbody>
+        <tr><td>common term (<code>database</code>)</td><td class="n">3.22s</td><td class="n fast">0.16s</td></tr>
+        <tr><td>rare term (<code>ALTER TABLE</code>)</td><td class="n">1.80s</td><td class="n fast">0.24s</td></tr>
+        <tr><td>including tool calls (<code>-t</code>)</td><td class="n">40.8s</td><td class="n fast">0.28s</td></tr>
+        <tr><td>listing sessions</td><td class="n">4.79s</td><td class="n fast">0.03s</td></tr>
+        <tr><td>no match anywhere</td><td class="n fast">0.09s</td><td class="n">0.28s</td></tr>
+      </tbody>
+    </table>
+    <p class="note">The last row is slower on purpose: <code>cs</code> decodes any line it can't
+      rule out rather than risk missing a match. The
+      <a href="https://github.com/dsasante1/cs-search#how-it-works">README explains why</a>.</p>
+  </section>
+
+  <section id="local">
+    <h2>Stays on your machine</h2>
+    <ul class="plain">
+      <li>It reads <code>~/.claude/projects</code> and <code>~/.claude/history.jsonl</code>
+        (or <code>$CLAUDE_HOME</code>). It has no network code and no telemetry.</li>
+      <li>HTML exports are self-contained, with no fonts or scripts fetched from anywhere.</li>
+      <li>The only programs it runs are <code>fzf</code> for the picker, your pager for
+        <code>cs show</code>, and <code>claude</code> when you ask to resume a session.</li>
+    </ul>
+  </section>
+</main>
+
+<footer>
+  <p>cs-search is dual-licensed under <a href="https://github.com/dsasante1/cs-search/blob/main/LICENSE-MIT">MIT</a>
+    or <a href="https://github.com/dsasante1/cs-search/blob/main/LICENSE-APACHE">Apache-2.0</a>.
+    It is an independent tool and is not affiliated with Anthropic.
+    · <a href="https://github.com/dsasante1/cs-search/issues">Report an issue</a></p>
+</footer>
+
+<script>
+  document.getElementById('copy').addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    try {
+      await navigator.clipboard.writeText(document.getElementById('install-cmd').innerText.trim());
+      b.textContent = 'Copied';
+    } catch {
+      b.textContent = 'Select it';
+    }
+    setTimeout(() => { b.textContent = 'Copy'; }, 1600);
+  });
+</script>
+</body>
+</html>
