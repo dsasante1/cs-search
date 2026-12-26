@@ -8,13 +8,19 @@
 //!
 //! Filters are keys rather than flags you have to quit and retype, held in a
 //! state file between the processes fzf spawns — see `picker`.
+//!
+//! Release archives carry their own fzf beside the binary, and that copy is
+//! preferred over whatever `PATH` holds: the bindings need fzf 0.38, and the
+//! packaged fzf on a still-supported distribution (Ubuntu 22.04's 0.29) is
+//! older than that, so "fzf is installed" was not the same as "the picker
+//! works".
 
 use crate::cli::Opts;
 use crate::output::Row;
 use crate::{picker, show};
 use regex::Regex;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// `None` means fzf is not installed; the caller decides whether that is an
@@ -26,7 +32,7 @@ pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Option<i32> {
     picker::save(&state, opts);
 
     let args = fzf_args(&exe, &state, opts);
-    let mut child = Command::new("fzf")
+    let mut child = Command::new(fzf_program(std::env::current_exe().ok().as_deref()))
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -115,9 +121,63 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// The fzf beside `exe` if one was shipped there, otherwise plain `fzf` for a
+/// `PATH` lookup. The path is resolved first because the installer links
+/// `~/.local/bin/cs` to the directory the archive was unpacked into, and macOS
+/// reports the executable as invoked rather than following that link — the
+/// sibling of the link is the wrong directory.
+fn fzf_program(exe: Option<&Path>) -> PathBuf {
+    let name = format!("fzf{}", std::env::consts::EXE_SUFFIX);
+    exe.and_then(|e| std::fs::canonicalize(e).ok())
+        .and_then(|e| e.parent().map(|d| d.join(&name)))
+        .filter(|f| f.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An install directory holding a `cs` and, if asked, an `fzf` beside it.
+    fn install_dir(name: &str, with_fzf: bool) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("cs-fzf-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("cs"), "").unwrap();
+        if with_fzf {
+            std::fs::write(d.join("fzf"), "").unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn a_bundled_fzf_beside_the_binary_is_preferred() {
+        let d = install_dir("bundled", true);
+        let got = fzf_program(Some(&d.join("cs")));
+        assert_eq!(got, std::fs::canonicalize(&d).unwrap().join("fzf"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn without_a_bundled_fzf_the_path_is_searched() {
+        let d = install_dir("unbundled", false);
+        assert_eq!(fzf_program(Some(&d.join("cs"))), PathBuf::from("fzf"));
+        assert_eq!(fzf_program(None), PathBuf::from("fzf"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_binary_finds_the_fzf_beside_its_target_not_beside_the_link() {
+        let d = install_dir("target", true);
+        let bin = install_dir("bin", false);
+        std::fs::remove_file(bin.join("cs")).unwrap();
+        std::os::unix::fs::symlink(d.join("cs"), bin.join("cs")).unwrap();
+        let got = fzf_program(Some(&bin.join("cs")));
+        assert_eq!(got, std::fs::canonicalize(&d).unwrap().join("fzf"));
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&bin);
+    }
 
     fn args() -> Vec<String> {
         fzf_args(
