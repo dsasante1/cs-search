@@ -79,7 +79,7 @@ instead.
 ### Reading results
 
 A broad search spans more sessions than fits on a screen — `database` returns
-507 matches across 99 sessions on the corpus benchmarked below — so terminal
+507 matches across 99 sessions on a 254-session history — so terminal
 output groups matches under the session they came from, folding all but the
 first few:
 
@@ -647,21 +647,6 @@ matter. Behaviour differs in four places besides, each of them a fix:
 | Literal backslashes in output | doubled, because jq's `@tsv` escapes them | printed as-is |
 | `-l/--files` | listed files whose raw JSON matched, ignoring `-t` | lists files that actually produced rows |
 | Result ordering | depended on the locale `sort` ran under | deterministic |
-
-Performance on a 338 MB / 254-session corpus, best of three (`-t` is a single run —
-the shell version is too slow to repeat):
-
-| | shell version | here |
-|---|---|---|
-| common term (`database`) | 3.22s | 0.16s |
-| rare term (`ALTER TABLE`) | 1.80s | 0.24s |
-| with `-t` | 40.8s | 0.28s |
-| `sessions` | 4.79s | 0.03s |
-| no match anywhere | 0.09s | 0.28s |
-
-The last row is the one regression, and it is the cost of soundness: on a pattern
-that matches nothing, the shell version stops after ripgrep's scan, while this one
-still decodes every line carrying an escape rather than risk dropping a match.
 
 The old pipeline spent ~98% of its time in `jq`: `rg` chose which *files* to look
 at, but every surviving file was then re-read and fully parsed. Here the

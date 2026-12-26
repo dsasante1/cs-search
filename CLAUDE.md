@@ -89,7 +89,7 @@ exercised as ordinary subcommands.
 ## Conventions
 
 - Dependencies are minimal and deliberate (`lexopt` over clap, hand-rolled threads over rayon).
-  Don't add one without a reason that survives the README's performance table.
+  Don't add one without a reason that outweighs its build time and binary size.
 - Module-level `//!` docs explain *why the design is what it is*, usually naming the failure that
   forced it. Function comments do the same. Match that register: explain the reason, not the
   mechanism the code already shows.
