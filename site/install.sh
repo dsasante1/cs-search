@@ -128,7 +128,10 @@ sweep_stale_stages() {
     owner=${owner%%.*}
     case "$owner" in
       '' | *[!0-9]*) ;;
-      *) if ps -p "$owner" >/dev/null 2>&1; then continue; fi ;;
+      # Alive by any test that can tell: kill -0 (ours), /proc (Linux, any
+      # owner), ps -p (elsewhere; BusyBox lacks -p, so it is not the only one).
+      *) if kill -0 "$owner" 2>/dev/null || [ -d "/proc/$owner" ] ||
+        ps -p "$owner" >/dev/null 2>&1; then continue; fi ;;
     esac
     if [ ! -e "$left/old" ] || [ -f "$left/old/$MARKER" ]; then rm -rf "$left"; fi
   done

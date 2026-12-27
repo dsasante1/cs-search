@@ -129,7 +129,9 @@ pub fn span(first: &str, last: &str) -> String {
     let (Some(a), Some(b)) = (at(first), at(last)) else {
         return String::new();
     };
-    let mins = (b.as_second() - a.as_second()) / 60;
+    // Milliseconds, then whole minutes: two stamps 59.2s apart are 0m, not the
+    // 1m that subtracting whole seconds would round them up to.
+    let mins = (b.as_millisecond() - a.as_millisecond()) / 60_000;
     if mins < 0 {
         return String::new();
     }
@@ -285,6 +287,12 @@ pub fn run(id: &str, prices: Option<&Prices>, jobs: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_span_counts_whole_minutes_from_the_exact_difference() {
+        assert_eq!(span("2026-08-10T09:00:00.900Z", "2026-08-10T09:01:00.100Z"), "0m");
+        assert_eq!(span("2026-08-10T09:00:00Z", "2026-08-10T10:30:00Z"), "1h 30m");
+    }
     use crate::show::Who;
 
     #[test]
