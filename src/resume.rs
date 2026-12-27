@@ -5,19 +5,18 @@
 //! is launched from, so the session's own cwd is recovered from the transcript
 //! and used as the working directory; resuming from wherever you happened to be
 //! standing would silently fail to find the session.
+//!
+//! On Unix this process *becomes* Claude Code (`exec`) rather than starting it
+//! as a child. A waiting `cs` around a live session was a second process in the
+//! terminal's foreground group: Ctrl-C reaching it while Claude Code was out of
+//! raw mode killed the wrapper, and the shell took the terminal back from a
+//! session that was still running. With nothing left to kill, the exit status
+//! — including a death by signal — is Claude Code's own.
 
 use crate::show;
 use std::process::Command;
 
 pub fn run(id: &str) -> i32 {
-    // Reached from the picker's alt-enter: tell it the exit status that follows
-    // is Claude Code's, not fzf's (see `interactive::RESUME_MARKER_ENV`).
-    // Created only if absent (O_EXCL): an existing file is never truncated or
-    // opened, a FIFO there cannot block the resume, and a link planted at the
-    // path is not followed. The path comes from the environment.
-    if let Some(marker) = std::env::var_os(crate::interactive::RESUME_MARKER_ENV) {
-        let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(marker);
-    }
     if id.is_empty() {
         eprintln!("cs resume <session-id>");
         return 2;
@@ -37,9 +36,7 @@ pub fn run(id: &str) -> i32 {
     };
 
     let mut cmd = Command::new("claude");
-    // The picker's marker is for this resume alone, not for every `cs` Claude
-    // Code's tools might run in the session.
-    cmd.arg("--resume").arg(full).env_remove(crate::interactive::RESUME_MARKER_ENV);
+    cmd.arg("--resume").arg(full);
     if let Some(cwd) = show::session_cwd(path) {
         if std::path::Path::new(&cwd).is_dir() {
             cmd.current_dir(&cwd);
@@ -48,6 +45,21 @@ pub fn run(id: &str) -> i32 {
         }
     }
 
+    launch(cmd)
+}
+
+/// Replace this process with `cmd`; returns only if that failed. Anything this
+/// process buffered must be flushed before, since `exec` skips destructors.
+#[cfg(unix)]
+fn launch(mut cmd: Command) -> i32 {
+    use std::os::unix::process::CommandExt;
+    let e = cmd.exec();
+    eprintln!("cs resume needs `claude` on PATH: {e}");
+    127
+}
+
+#[cfg(not(unix))]
+fn launch(mut cmd: Command) -> i32 {
     match cmd.status() {
         Ok(s) => exit_code(s),
         Err(e) => {

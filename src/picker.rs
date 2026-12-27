@@ -17,8 +17,45 @@ use std::path::{Path, PathBuf};
 /// the whole corpus for something that matches nearly everything.
 const MIN_QUERY: usize = 2;
 
-pub fn state_path() -> PathBuf {
-    std::env::temp_dir().join(format!("cs-picker-{}.json", std::process::id()))
+/// One picker run's private directory, holding the state file its key
+/// bindings read and write. A fixed `/tmp/cs-picker-<pid>.json` could be
+/// pre-created by another local user; this directory is created exclusively
+/// and readable by its owner alone, so nothing else can be standing at the
+/// path, and it is removed with everything in it when the run ends.
+pub struct StateDir {
+    dir: PathBuf,
+}
+
+impl StateDir {
+    pub fn create() -> std::io::Result<Self> {
+        let base = std::env::temp_dir();
+        for attempt in 0..32u32 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            let dir = base.join(format!("cs-picker-{}-{nanos:x}{attempt}", std::process::id()));
+            let mut b = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            match b.create(&dir) {
+                Ok(()) => return Ok(StateDir { dir }),
+                // Someone else's, or a collision: never use it, take another name.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("no free name for the picker's directory"))
+    }
+
+    pub fn state(&self) -> PathBuf {
+        self.dir.join("state.json")
+    }
+}
+
+impl Drop for StateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 pub fn save(path: &Path, o: &Opts) {
@@ -219,15 +256,40 @@ pub fn render_rows(w: &mut impl Write, rows: &[Row], hl: Option<&regex::Regex>) 
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("cs-picker-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_file(&p);
-        p
+    /// A state file inside its own private directory, removed with it when
+    /// the returned guard drops — the tests used to leave files in /tmp.
+    fn scratch(_name: &str) -> (StateDir, PathBuf) {
+        let d = StateDir::create().unwrap();
+        let p = d.state();
+        (d, p)
+    }
+
+    #[test]
+    fn the_state_directory_is_private_and_removed_with_its_contents() {
+        let d = StateDir::create().unwrap();
+        let p = d.state();
+        save(&p, &Opts::default());
+        let dir = p.parent().unwrap().to_path_buf();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "readable by its owner alone");
+        }
+        drop(d);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_name_already_taken_is_never_used() {
+        let a = StateDir::create().unwrap();
+        let b = StateDir::create().unwrap();
+        assert_ne!(a.state(), b.state());
     }
 
     #[test]
     fn state_survives_a_round_trip() {
-        let p = scratch("roundtrip");
+        let (_dir, p) = scratch("roundtrip");
         let o = Opts {
             project: "dashqard".into(),
             role: "user".into(),
@@ -258,7 +320,7 @@ mod tests {
 
     #[test]
     fn a_corrupt_state_file_loads_defaults() {
-        let p = scratch("corrupt");
+        let (_dir, p) = scratch("corrupt");
         std::fs::write(&p, "{ not json").unwrap();
         assert_eq!(load(&p).chars, Opts::default().chars);
         let _ = std::fs::remove_file(&p);
@@ -266,7 +328,7 @@ mod tests {
 
     #[test]
     fn boolean_filters_flip() {
-        let p = scratch("flip");
+        let (_dir, p) = scratch("flip");
         save(&p, &Opts::default());
         toggle(&p, "tools", "");
         assert!(load(&p).tools);
@@ -282,7 +344,7 @@ mod tests {
 
     #[test]
     fn role_cycles_through_both_speakers_and_back_to_any() {
-        let p = scratch("role");
+        let (_dir, p) = scratch("role");
         save(&p, &Opts::default());
         for want in ["user", "assistant", ""] {
             toggle(&p, "role", "");
@@ -293,7 +355,7 @@ mod tests {
 
     #[test]
     fn the_project_key_narrows_then_widens() {
-        let p = scratch("project");
+        let (_dir, p) = scratch("project");
         save(&p, &Opts::default());
         toggle(&p, "project", "DashQard");
         assert_eq!(load(&p).project, "dashqard", "stored lowercased, as -P is");
@@ -307,7 +369,7 @@ mod tests {
 
     #[test]
     fn clear_resets_filters_but_stays_in_prompts_mode() {
-        let p = scratch("clear");
+        let (_dir, p) = scratch("clear");
         save(&p, &Opts { prompts: true, tools: true, project: "x".into(), ..Default::default() });
         toggle(&p, "clear", "");
         let o = load(&p);
@@ -318,7 +380,7 @@ mod tests {
 
     #[test]
     fn the_header_names_only_what_is_switched_on() {
-        let p = scratch("header");
+        let (_dir, p) = scratch("header");
         save(&p, &Opts { tools: true, role: "user".into(), ..Default::default() });
         let h = header(&p, "needle");
         // The key legend always names every key; it is the state line below it
@@ -337,7 +399,7 @@ mod tests {
     fn an_unfiltered_search_says_nothing_beyond_its_scope() {
         // The default state used to be six "off"/"any" readings. Its whole value
         // is being quiet until something is actually narrowing the search.
-        let p = scratch("quiet");
+        let (_dir, p) = scratch("quiet");
         save(&p, &Opts::default());
         let h = header(&p, "needle");
         let state = h.lines().nth(1).unwrap();
@@ -347,7 +409,7 @@ mod tests {
 
     #[test]
     fn turning_a_filter_off_again_removes_it_from_the_header() {
-        let p = scratch("header-toggle");
+        let (_dir, p) = scratch("header-toggle");
         save(&p, &Opts::default());
         toggle(&p, "tools", "");
         assert!(header(&p, "needle").contains("+tools"));
@@ -359,7 +421,7 @@ mod tests {
     #[test]
     fn the_header_distinguishes_a_default_from_its_opposite() {
         // thinking is on by default, so only its absence is worth a word.
-        let p = scratch("header-default");
+        let (_dir, p) = scratch("header-default");
         save(&p, &Opts { thinking: false, no_sub: true, ..Default::default() });
         let h = header(&p, "needle");
         assert!(h.contains("-thinking") && h.contains("-subagents"), "{h}");
@@ -368,7 +430,7 @@ mod tests {
 
     #[test]
     fn a_too_short_query_is_called_out_rather_than_silently_empty() {
-        let p = scratch("short");
+        let (_dir, p) = scratch("short");
         save(&p, &Opts::default());
         assert!(header(&p, "a").contains("at least"));
         assert!(!header(&p, "ab").contains("at least"));
