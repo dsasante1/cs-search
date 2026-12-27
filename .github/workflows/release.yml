@@ -32,6 +32,8 @@ jobs:
           - { target: aarch64-apple-darwin, os: macos-latest, fzf: darwin_arm64, test: true }
           - { target: x86_64-apple-darwin, os: macos-latest, fzf: darwin_amd64, test: false }
     runs-on: ${{ matrix.os }}
+    # A hung build or test should fail the release, not hold a runner for six hours.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Tag matches Cargo.toml
@@ -51,6 +53,7 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
