@@ -15,7 +15,6 @@ use crate::output::{term_width, DIM, RESET};
 use crate::record::Record;
 use crate::show::{self, Turn};
 use crate::stats::{self, short, thousands, Prices};
-use chrono::DateTime;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -126,11 +125,11 @@ fn relative(path: &str, cwd: &str) -> String {
 /// nothing here records. A pair that will not parse yields nothing rather than
 /// a made-up duration.
 pub fn span(first: &str, last: &str) -> String {
-    let at = |s: &str| DateTime::parse_from_rfc3339(s).ok();
+    let at = |s: &str| s.parse::<jiff::Timestamp>().ok();
     let (Some(a), Some(b)) = (at(first), at(last)) else {
         return String::new();
     };
-    let mins = (b - a).num_minutes();
+    let mins = (b.as_second() - a.as_second()) / 60;
     if mins < 0 {
         return String::new();
     }

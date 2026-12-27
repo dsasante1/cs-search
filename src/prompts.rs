@@ -7,7 +7,6 @@ use crate::cli::Opts;
 use crate::output::{squash, Row};
 use crate::record::take_chars;
 use crate::scan::claude_home;
-use chrono::{DateTime, Local};
 use regex::Regex;
 use serde_json::Value;
 use std::fs::File;
@@ -79,8 +78,8 @@ fn precise(v: &Value) -> String {
 fn stamp(v: &Value) -> String {
     v.get("timestamp")
         .and_then(Value::as_i64)
-        .and_then(DateTime::from_timestamp_millis)
-        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .map(crate::dates::local_minute)
         .unwrap_or_default()
 }
 

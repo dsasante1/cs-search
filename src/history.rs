@@ -11,7 +11,7 @@
 
 use crate::output::Row;
 use crate::stats::thousands;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde_json::json;
 use std::collections::HashMap;
 use std::io::Write;
@@ -68,11 +68,14 @@ pub fn summarize(pattern: &str, rows: &[Row]) -> History {
 /// asked — is this still live, or did it stop months ago. A timestamp that does
 /// not parse, or one in the future because a machine's clock disagreed, says
 /// nothing rather than something wrong.
-pub fn ago(ts: &str, today: NaiveDate) -> String {
-    let Ok(day) = NaiveDate::parse_from_str(crate::dates::day_of(ts), "%Y-%m-%d") else {
+pub fn ago(ts: &str, today: Date) -> String {
+    let Ok(day) = Date::strptime("%Y-%m-%d", crate::dates::day_of(ts)) else {
         return String::new();
     };
-    match (today - day).num_days() {
+    let Ok(between) = day.until(today) else {
+        return String::new();
+    };
+    match between.get_days() {
         d if d < 0 => String::new(),
         0 => "today".into(),
         1 => "yesterday".into(),
@@ -80,7 +83,7 @@ pub fn ago(ts: &str, today: NaiveDate) -> String {
     }
 }
 
-pub fn report(w: &mut impl Write, h: &History, today: NaiveDate) {
+pub fn report(w: &mut impl Write, h: &History, today: Date) {
     let _ = writeln!(w, "'{}'", h.pattern);
     let _ = writeln!(w);
     for (label, ts, sid) in [("first", &h.first, &h.first_sid), ("last", &h.last, &h.last_sid)] {
@@ -158,8 +161,8 @@ mod tests {
         }
     }
 
-    fn day(s: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    fn day(s: &str) -> Date {
+        Date::strptime("%Y-%m-%d", s).unwrap()
     }
 
     #[test]

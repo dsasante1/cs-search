@@ -622,7 +622,7 @@ fn history_command(args: &[OsString]) -> i32 {
     if opts.json {
         history::report_json(&mut w, &h, list.then_some(&rows[..]));
     } else {
-        history::report(&mut w, &h, chrono::Local::now().date_naive());
+        history::report(&mut w, &h, crate::dates::today());
         if list {
             let _ = writeln!(
                 w,

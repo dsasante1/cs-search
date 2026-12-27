@@ -7,29 +7,47 @@
 //! state file keeps holding a plain date rather than a spec that would drift
 //! under it as the session ran past midnight.
 
-use chrono::{Duration, Local, Months, NaiveDate};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp, ZonedDateTime};
 
 /// What a date spec may look like, for error messages and the usage text.
 pub const FORMS: &str = "YYYY-MM-DD, today, yesterday, 7d, 2w, 3m, 1y, last-week, last-month";
 
 /// Resolve a spec against today's date in the local zone.
 pub fn resolve(spec: &str) -> Result<String, String> {
-    against(spec, Local::now().date_naive())
+    against(spec, today())
+}
+
+/// Today's date in the local zone.
+pub fn today() -> Date {
+    ZonedDateTime::now().date()
+}
+
+/// A moment as the listings print it: local time, to the minute.
+pub fn local_minute(t: Timestamp) -> String {
+    t.to_zoned_datetime(TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string()
+}
+
+/// A file time as the listings print it; empty if it cannot be represented.
+pub fn local_minute_of(t: std::time::SystemTime) -> String {
+    Timestamp::try_from(t).map(local_minute).unwrap_or_default()
 }
 
 /// The resolver proper, with "today" passed in so it can be tested without
 /// waiting for the clock to move.
-fn against(spec: &str, today: NaiveDate) -> Result<String, String> {
+fn against(spec: &str, today: Date) -> Result<String, String> {
     let s = spec.trim().to_lowercase();
+    let back = |span: Span| today.checked_sub(span).ok();
     let out = match s.as_str() {
         "today" => Some(today),
-        "yesterday" => today.checked_sub_signed(Duration::days(1)),
-        "last-week" => today.checked_sub_signed(Duration::weeks(1)),
-        "last-month" => today.checked_sub_months(Months::new(1)),
-        "last-year" => today.checked_sub_months(Months::new(12)),
+        "yesterday" => back(Span::new().days(1)),
+        "last-week" => back(Span::new().weeks(1)),
+        "last-month" => back(Span::new().months(1)),
+        "last-year" => back(Span::new().years(1)),
         _ => relative(&s, today).or_else(|| absolute(&s)),
     };
-    out.map(|d| d.format("%Y-%m-%d").to_string())
+    out.map(|d| d.strftime("%Y-%m-%d").to_string())
         .ok_or_else(|| format!("bad date '{spec}' — want {FORMS}"))
 }
 
@@ -38,20 +56,22 @@ fn against(spec: &str, today: NaiveDate) -> Result<String, String> {
 /// Months and years step by calendar rather than by a fixed number of days, so
 /// `1m` on the 31st lands on the last day of the previous month instead of
 /// somewhere in the middle of it.
-fn relative(s: &str, today: NaiveDate) -> Option<NaiveDate> {
+fn relative(s: &str, today: Date) -> Option<Date> {
     let (digits, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit())?);
-    let n: u32 = digits.parse().ok()?;
-    match unit {
-        "d" => today.checked_sub_signed(Duration::days(n.into())),
-        "w" => today.checked_sub_signed(Duration::weeks(n.into())),
-        "m" => today.checked_sub_months(Months::new(n)),
-        "y" => today.checked_sub_months(Months::new(n.checked_mul(12)?)),
-        _ => None,
-    }
+    let n: i64 = digits.parse().ok()?;
+    // The `try_` forms: a count too large for a span is a bad spec, not a panic.
+    let span = match unit {
+        "d" => Span::new().try_days(n),
+        "w" => Span::new().try_weeks(n),
+        "m" => Span::new().try_months(n),
+        "y" => Span::new().try_years(n),
+        _ => return None,
+    };
+    today.checked_sub(span.ok()?).ok()
 }
 
-fn absolute(s: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+fn absolute(s: &str) -> Option<Date> {
+    Date::strptime("%Y-%m-%d", s).ok()
 }
 
 /// The date part of a timestamp, for comparing against a resolved cutoff.
@@ -67,7 +87,7 @@ mod tests {
     use super::*;
 
     fn day(spec: &str) -> String {
-        against(spec, NaiveDate::from_ymd_opt(2026, 8, 24).unwrap()).unwrap()
+        against(spec, jiff::civil::date(2026, 8, 24)).unwrap()
     }
 
     #[test]
@@ -100,7 +120,7 @@ mod tests {
     /// on a day September does not have.
     #[test]
     fn months_land_on_a_real_date() {
-        let halloween = NaiveDate::from_ymd_opt(2026, 10, 31).unwrap();
+        let halloween = jiff::civil::date(2026, 10, 31);
         assert_eq!(against("1m", halloween).unwrap(), "2026-09-30");
     }
 
@@ -112,7 +132,7 @@ mod tests {
 
     #[test]
     fn nonsense_is_rejected_with_the_forms_it_would_accept() {
-        let e = against("soonish", NaiveDate::from_ymd_opt(2026, 8, 24).unwrap()).unwrap_err();
+        let e = against("soonish", jiff::civil::date(2026, 8, 24)).unwrap_err();
         assert!(e.contains("soonish"), "{e}");
         assert!(e.contains("yesterday"), "the error should say what is allowed: {e}");
     }
@@ -121,8 +141,8 @@ mod tests {
     /// as a raw string compare it would have quietly matched nothing.
     #[test]
     fn an_impossible_date_is_rejected() {
-        assert!(against("2026-02-30", NaiveDate::from_ymd_opt(2026, 8, 24).unwrap()).is_err());
-        assert!(against("2026-13-01", NaiveDate::from_ymd_opt(2026, 8, 24).unwrap()).is_err());
+        assert!(against("2026-02-30", jiff::civil::date(2026, 8, 24)).is_err());
+        assert!(against("2026-13-01", jiff::civil::date(2026, 8, 24)).is_err());
     }
 
     #[test]

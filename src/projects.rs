@@ -8,7 +8,6 @@
 use crate::output::{is_tty, CYAN, DIM, RESET};
 use crate::record::Record;
 use crate::scan;
-use chrono::{DateTime, Local};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
@@ -131,7 +130,7 @@ pub fn run(filter: &str, jobs: usize) -> i32 {
     let stdout = std::io::stdout();
     let mut w = BufWriter::new(stdout.lock());
     for p in &projects {
-        let when = DateTime::<Local>::from(p.last).format("%Y-%m-%d %H:%M");
+        let when = crate::dates::local_minute_of(p.last);
         let (parent, base) = split(&p.cwd);
         let _ = writeln!(w, "{:>4}  {d}{when}{z}  {d}{parent}{z}{c}{base}{z}", p.sessions);
     }
