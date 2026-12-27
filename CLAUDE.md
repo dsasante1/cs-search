@@ -11,7 +11,7 @@ not: how to work on the code.
 ## Commands
 
 ```sh
-cargo test                   # 223 unit + 187 integration, ~1s, no network or fixtures
+cargo test                   # 227 unit + 195 integration, ~1s, no network or fixtures
 cargo clippy --all-targets   # kept clean
 cargo fmt                    # rustfmt.toml sets use_small_heuristics = "Max"; keep it clean
 cargo test <substring>       # test names are sentences, so this reads well
