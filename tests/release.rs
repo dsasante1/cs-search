@@ -16,7 +16,10 @@ fn flags(tag: &str, existing: &[&str]) -> String {
         .spawn()
         .unwrap();
     let listed: String = existing.iter().map(|t| format!("{t}\n")).collect();
-    child.stdin.take().unwrap().write_all(listed.as_bytes()).unwrap();
+    // The script never reads its input for a prerelease tag and may have
+    // exited already, so a broken pipe here is expected; its output and exit
+    // status are what the tests judge.
+    let _ = child.stdin.take().unwrap().write_all(listed.as_bytes());
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
