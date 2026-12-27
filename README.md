@@ -62,7 +62,7 @@ are keys rather than flags you have to quit and retype:
 | | |
 |---|---|
 | `enter` | open the session, at the match, in a pager |
-| `alt-enter` | resume the session in Claude Code (`cs` then exits with its status) |
+| `alt-enter` | resume the session in Claude Code — `cs` becomes it, so its exit status is `cs`'s |
 | `alt-t` / `alt-h` / `alt-s` | tool blocks · thinking blocks · subagent messages |
 | `alt-r` | cycle role: any → user → assistant |
 | `alt-x` | thread context: the turns either side of the match |
@@ -70,9 +70,8 @@ are keys rather than flags you have to quit and retype:
 | `alt-c` | clear every filter |
 
 The header names only the filters that are actually on, so an unnarrowed search
-says nothing and the line's presence is itself the signal. The bindings use `transform-header` and
-`become`, so they want a reasonably recent fzf — 0.40 or newer, which is when
-`transform-header` arrived; 0.74 and 0.77 are what this was tested against. Release archives bundle one, so this
+says nothing and the line's presence is itself the signal. The bindings use `transform-header`,
+so they want a reasonably recent fzf — 0.40 or newer, which is when it arrived; 0.74 and 0.77 are what this was tested against. Release archives bundle one, so this
 only matters for a build from source. Without fzf at all, results are printed
 instead.
 
