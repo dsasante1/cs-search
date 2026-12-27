@@ -1,0 +1,105 @@
+# Checks every PR and every push to main. Before this, tests ran only on a
+# version tag (release.yml), so a broken main was first seen by a release.
+# The job names are the required status checks on main; renaming one means
+# updating the branch ruleset too (docs: project facts, "CI").
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # New RustSec advisories land against unchanged code; a weekly run finds
+  # them without waiting for the next PR.
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Unlike release.yml, a cancelled CI run loses nothing: the newer push is
+# checked instead.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked
+      # Also runs the tests asserting USAGE and README document every flag.
+      - run: cargo test --locked
+      # The prefilter may waste work but must never drop a match: the whole
+      # suite must also pass on the slow, unconditionally-correct path.
+      - run: cargo test --locked
+        env:
+          CS_NO_PREFILTER: '1'
+
+  # The release builds musl binaries; this catches a musl-only break before
+  # a tag does.
+  musl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo test --locked --target x86_64-unknown-linux-musl
+
+  # Advisories, licences, duplicate versions, crate sources (deny.toml).
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+
+  # install.sh is piped into whatever sh a user has: it must parse under dash
+  # and BusyBox, not only bash. Its behaviour is tested by tests/install.rs
+  # against temp dirs; nothing here runs it.
+  shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: sudo apt-get install -y --no-install-recommends dash busybox
+      - run: dash -n site/install.sh && busybox sh -n site/install.sh
+      - run: pipx install shellcheck-py==0.12.0.1
+      - run: shellcheck -s sh site/install.sh scripts/*.sh site/record.sh
+
+  # The workflows hold a contents:write token and Pages deploy rights.
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          pipx install shellcheck-py==0.12.0.1
+          "$(go env GOPATH)/bin/actionlint"
+      - name: zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: pipx run zizmor==1.33.1 --persona=regular .github/workflows

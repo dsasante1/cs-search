@@ -1,0 +1,37 @@
+# cargo-deny policy, run by .github/workflows/ci.yml on every PR and weekly.
+# Snyk cannot scan Cargo projects, so this is the dependency check: RustSec
+# advisories, licences, duplicate versions and where crates may come from.
+# Locally: `cargo deny check`.
+
+[graph]
+# Only the platforms a release ships: Windows-only crates (windows-sys and
+# friends) are in Cargo.lock but never in a binary, so their advisories and
+# licences are not ours to answer for.
+targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+all-features = true
+
+[advisories]
+# Unmaintained crates are reported too; an advisory with a known fix should
+# fail the build, not sit in a log nobody reads.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# What the dependency tree uses today, all compatible with MIT OR Apache-2.0.
+# A new licence fails CI on purpose: adding one is a decision, not a drift.
+allow = ["MIT", "Apache-2.0", "Unlicense", "Zlib"]
+confidence-threshold = 0.9
+
+[bans]
+# Duplicate versions cost build time and binary size, which the project
+# watches (CLAUDE.md, Conventions); warn rather than fail, since a transitive
+# bump can introduce one that only upstream can remove.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

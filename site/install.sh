@@ -132,6 +132,8 @@ sweep_stale_stages() {
   for left in "$(dirname "$dir")"/.cs-search-stage.*; do
     # Only real directories this user owns: under a parent others can write
     # to (CS_INSTALL_DIR=/tmp/x), anyone could plant a stage for it to act on.
+    # -O is outside POSIX but dash, BusyBox and bash all implement it.
+    # shellcheck disable=SC3067
     [ -d "$left" ] && [ ! -L "$left" ] && [ -O "$left" ] || continue
     [ -n "$(find "$left" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue
     owner=${left##*/.cs-search-stage.}
@@ -160,6 +162,8 @@ sweep_stale_stages() {
         continue
       fi
       if [ ! -e "$origin" ]; then
+        # say only prints to stderr, so the || branch means "mv failed".
+        # shellcheck disable=SC2015
         mv "$left/old" "$origin" 2>/dev/null && say "restored an interrupted install to $origin" ||
           { say "left $left alone: could not restore it to $origin"; continue; }
       fi

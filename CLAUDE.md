@@ -14,9 +14,16 @@ not: how to work on the code.
 cargo test                   # 227 unit + 195 integration, ~1s, no network or fixtures
 cargo clippy --all-targets   # kept clean
 cargo fmt                    # rustfmt.toml sets use_small_heuristics = "Max"; keep it clean
+cargo deny check             # advisories, licences, sources (deny.toml); CI runs it weekly too
 cargo test <substring>       # test names are sentences, so this reads well
 CLAUDE_HOME=/tmp/snapshot cargo run -- 'database'   # run against a corpus that isn't yours
 ```
+
+`.github/workflows/ci.yml` runs all of the above on every PR, plus the suite again under
+`CS_NO_PREFILTER=1`, a musl test build, `shellcheck`/`dash -n`/`busybox sh -n` on the shell
+scripts, and `actionlint` + `zizmor` on the workflows. Its job names are the required checks on
+`main`; rename one and the branch ruleset must change with it. Actions are pinned to commit SHAs
+(Dependabot bumps them) — keep new ones pinned too.
 
 `CLAUDE_HOME` (default `~/.claude`) is how everything is pointed at a test corpus — never
 hardcode a home path. `CS_NO_PREFILTER=1` forces the slow, unconditionally-correct scan path.
