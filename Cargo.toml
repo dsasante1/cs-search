@@ -3,6 +3,10 @@ name = "cs"
 version = "0.2.0"
 edition = "2021"
 description = "Search Claude Code conversation history across all sessions and projects"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/dsasante1/cs-search"
+homepage = "https://dsasante1.github.io/cs-search/"
+readme = "README.md"
 
 [[bin]]
 name = "cs"
@@ -20,3 +24,4 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+strip = true

@@ -1475,6 +1475,123 @@ fn projects_reports_an_empty_corpus_rather_than_printing_nothing() {
 
 // ----------------------------------------------------------------- cs resume
 
+/// The picker's alt-enter `become`s `cs resume`, after which fzf's exit status
+/// is Claude Code's. Resume leaves a marker so the picker does not read that
+/// status as fzf failing — even when the resume itself fails.
+#[test]
+fn resume_leaves_the_pickers_marker_before_anything_can_fail() {
+    let c = Corpus::new();
+    let marker = c.root.join("picker.resumed");
+    let m = marker.to_str().unwrap();
+    // No `claude` on PATH, so the resume fails after the marker is written.
+    let r =
+        c.run_env(&["resume", &SID_A[..8]], &[("CS_PICKER_RESUMED", m), ("PATH", "/nonexistent")]);
+    assert_eq!(r.code, 127, "stderr: {}", r.stderr);
+    assert!(marker.exists(), "the marker must be written before claude is looked for");
+}
+
+/// A directory of stub programs to put first on PATH, so the picker and
+/// resume can be driven without a terminal, a real fzf or Claude Code.
+#[cfg(unix)]
+fn stubs(c: &Corpus, scripts: &[(&str, &str)]) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = c.root.join("stubs");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, body) in scripts {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    format!("{}:/usr/bin:/bin", dir.display())
+}
+
+const FZF_VERSION: &str =
+    r#"[ "$1" = --version ] && { echo '0.77.0 (stub)'; exit 0; }; cat >/dev/null"#;
+
+/// alt-enter `become`s `cs resume`, so fzf's exit status is then the session's:
+/// it is passed through, not mistaken for fzf failing.
+#[cfg(unix)]
+#[test]
+fn a_resume_from_the_picker_exits_with_the_sessions_status() {
+    let c = Corpus::new();
+    // fzf as replaced by a resume whose session exited 3.
+    let fzf = format!(r#"{FZF_VERSION}; : >> "$CS_PICKER_RESUMED"; exit 3"#);
+    let path = stubs(&c, &[("fzf", &fzf)]);
+    let r = c.run_env(&["-i", "needle"], &[("PATH", &path)]);
+    assert_eq!(r.code, 3, "stderr: {}", r.stderr);
+    assert!(!r.stderr.contains("fzf 0.40"), "not a fallback: {}", r.stderr);
+}
+
+/// fzf's own error exit, with no resume behind it, is fzf failing.
+#[cfg(unix)]
+#[test]
+fn fzf_failing_by_itself_is_reported_rather_than_silent() {
+    let c = Corpus::new();
+    let fzf = format!(r#"{FZF_VERSION}; echo 'fzf: unknown option' >&2; exit 2"#);
+    let path = stubs(&c, &[("fzf", &fzf)]);
+    let r = c.run_env(&["-i", "needle"], &[("PATH", &path)]);
+    assert_eq!(r.code, 127, "stderr: {}", r.stderr);
+    assert!(r.stderr.contains("fzf 0.40"), "{}", r.stderr);
+}
+
+/// The marker is created, never truncated, and Claude Code does not inherit
+/// the variable that names it.
+#[cfg(unix)]
+#[test]
+fn resume_neither_truncates_the_marker_nor_passes_it_to_claude() {
+    let c = Corpus::new();
+    let marker = c.root.join("existing");
+    std::fs::write(&marker, "keep me").unwrap();
+    let seen = c.root.join("seen");
+    let claude = format!(r#"echo "${{CS_PICKER_RESUMED-unset}}" > '{}'"#, seen.display());
+    let path = stubs(&c, &[("claude", &claude)]);
+    let r = c.run_env(
+        &["resume", &SID_A[..8]],
+        &[("CS_PICKER_RESUMED", marker.to_str().unwrap()), ("PATH", &path)],
+    );
+    assert_eq!(r.code, 0, "stderr: {}", r.stderr);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "keep me");
+    assert_eq!(std::fs::read_to_string(&seen).unwrap().trim(), "unset");
+}
+
+/// A session killed by a signal is not a success: 128 + signal, as shells say.
+#[cfg(unix)]
+#[test]
+fn a_session_killed_by_a_signal_is_reported_as_one() {
+    let c = Corpus::new();
+    let path = stubs(&c, &[("claude", "kill -TERM $$")]);
+    let r = c.run_env(&["resume", &SID_A[..8]], &[("PATH", &path)]);
+    assert_eq!(r.code, 128 + 15, "stderr: {}", r.stderr);
+}
+
+/// A FIFO at the marker path, with nothing reading it, must not hang resume.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_the_marker_path_does_not_block_resume() {
+    let c = Corpus::new();
+    let fifo = c.root.join("fifo");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let path = stubs(&c, &[("claude", "exit 0")]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cs"))
+        .args(["resume", &SID_A[..8]])
+        .env("CLAUDE_HOME", &c.root)
+        .env("CS_PICKER_RESUMED", &fifo)
+        .env("PATH", &path)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..50 {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(0));
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    panic!("cs resume blocked opening a FIFO at the marker path");
+}
+
 #[test]
 fn resume_without_an_id_is_a_usage_error() {
     let c = Corpus::new();

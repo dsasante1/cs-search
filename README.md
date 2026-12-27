@@ -1,6 +1,8 @@
 # cs
 
 Search your Claude Code conversation history across every session and project.
+It reads the transcripts on your own disk and sends nothing anywhere.
+Website: <https://dsasante1.github.io/cs-search/>
 
 ```
 cs 'stripe webhook'              # opens the picker on a terminal; prints rows when piped
@@ -60,7 +62,7 @@ are keys rather than flags you have to quit and retype:
 | | |
 |---|---|
 | `enter` | open the session, at the match, in a pager |
-| `alt-enter` | resume the session in Claude Code |
+| `alt-enter` | resume the session in Claude Code (`cs` then exits with its status) |
 | `alt-t` / `alt-h` / `alt-s` | tool blocks · thinking blocks · subagent messages |
 | `alt-r` | cycle role: any → user → assistant |
 | `alt-x` | thread context: the turns either side of the match |
@@ -69,13 +71,15 @@ are keys rather than flags you have to quit and retype:
 
 The header names only the filters that are actually on, so an unnarrowed search
 says nothing and the line's presence is itself the signal. The bindings use `transform-header` and
-`become`, so they want a reasonably recent fzf — 0.38 or newer, and 0.74 is what
-this was tested against. Without fzf at all, results are printed instead.
+`become`, so they want a reasonably recent fzf — 0.40 or newer, which is when
+`transform-header` arrived; 0.74 and 0.77 are what this was tested against. Release archives bundle one, so this
+only matters for a build from source. Without fzf at all, results are printed
+instead.
 
 ### Reading results
 
 A broad search spans more sessions than fits on a screen — `database` returns
-507 matches across 99 sessions on the corpus benchmarked below — so terminal
+507 matches across 99 sessions on a 254-session history — so terminal
 output groups matches under the session they came from, folding all but the
 first few:
 
@@ -544,8 +548,36 @@ search rather than filtering what is already on screen.
 ## Install
 
 ```sh
-cargo install --path .
+curl -fsSL https://dsasante1.github.io/cs-search/install.sh | sh
 ```
+
+That downloads the latest release for Linux (x86_64, arm64) or macOS (Intel,
+Apple Silicon), checks it against its published SHA-256, unpacks it into
+`~/.local/share/cs-search` and links `~/.local/bin/cs` to it. Nothing else is
+needed: the Linux binaries are fully static, the macOS ones need only the
+system libraries every Mac has, and the archive carries the fzf the picker was
+tested with. That fzf stays beside `cs`, off your `PATH`, so an fzf you already
+have is neither replaced nor shadowed; if it cannot start, the one on `PATH` is
+used instead. Running the same command again upgrades; deleting that directory
+and the link uninstalls. `CS_INSTALL_DIR` and `CS_BIN_DIR` move the two places.
+The installer refuses an install directory it did not create, since upgrades
+replace it whole, and will not overwrite a `cs` that is not its own link — the
+`cs` launcher Coursier installs, for one. The archives are also on the
+[releases page](https://github.com/dsasante1/cs-search/releases) for unpacking
+by hand — on macOS, one downloaded through a browser is quarantined by
+Gatekeeper until `xattr -d com.apple.quarantine cs fzf`, because the binaries
+are not signed.
+
+From source, with a Rust toolchain:
+
+```sh
+cargo install --git https://github.com/dsasante1/cs-search --locked
+```
+
+That builds the tip of `main`; add `--tag v0.2.0` for a tagged release instead,
+or run `cargo install --path .` from a clone. Built this way, `cs` uses the fzf
+on your `PATH`. The crate is not on crates.io: the name `cs` is already taken
+there, so `cargo install cs` installs something else entirely.
 
 The binary reads `$CLAUDE_HOME` (default `~/.claude`), so you can point it at a
 copy of the history for testing:
@@ -560,7 +592,20 @@ account. A caller already pointed at an account by that variable would otherwise
 be answered out of a different login's history — a wrong answer that looks like
 a right one. `CLAUDE_HOME` still wins where both are set.
 
-`cs -i` shells out to `fzf`; nothing else is required at runtime.
+`cs -i` shells out to fzf: the one beside the `cs` binary if a release archive
+put one there, otherwise — or if that one will not start, or is older than
+0.40 — whichever is on `PATH`. Nothing else is required at
+runtime.
+
+Releases are cut by pushing a `v*` tag matching `Cargo.toml`'s version:
+`.github/workflows/release.yml` tests, builds the binaries, bundles each
+with the fzf version pinned in that workflow (verified against fzf's published
+checksums by `scripts/package.sh`), and publishes them. Only a plain
+`vMAJOR.MINOR.PATCH` tag is published as a full release; any other shape
+(`v0.3.0-rc.1`) is a prerelease, which the installer never picks up. Each run
+ends by marking the highest published full release as latest, so to withdraw
+a bad one, mark it a prerelease or delete it rather than moving "latest" by
+hand — the next release would move it back.
 
 ## How it works
 
@@ -613,21 +658,6 @@ matter. Behaviour differs in four places besides, each of them a fix:
 | Literal backslashes in output | doubled, because jq's `@tsv` escapes them | printed as-is |
 | `-l/--files` | listed files whose raw JSON matched, ignoring `-t` | lists files that actually produced rows |
 | Result ordering | depended on the locale `sort` ran under | deterministic |
-
-Performance on a 338 MB / 254-session corpus, best of three (`-t` is a single run —
-the shell version is too slow to repeat):
-
-| | shell version | here |
-|---|---|---|
-| common term (`database`) | 3.22s | 0.16s |
-| rare term (`ALTER TABLE`) | 1.80s | 0.24s |
-| with `-t` | 40.8s | 0.28s |
-| `sessions` | 4.79s | 0.03s |
-| no match anywhere | 0.09s | 0.28s |
-
-The last row is the one regression, and it is the cost of soundness: on a pattern
-that matches nothing, the shell version stops after ripgrep's scan, while this one
-still decodes every line carrying an escape rather than risk dropping a match.
 
 The old pipeline spent ~98% of its time in `jq`: `rg` chose which *files* to look
 at, but every surviving file was then re-read and fully parsed. Here the
@@ -715,3 +745,17 @@ makes the suite fail.
 | `src/picker.rs` | filter state shared with fzf's key bindings |
 | `src/output.rs` | flat, grouped and JSON rendering; colour and highlighting |
 | `tests/cli.rs` | end-to-end tests against a synthetic corpus |
+| `tests/install.rs` | `site/install.sh` run against a stub release: what it must refuse |
+| `tests/release.rs` | which tags `scripts/release-flags.sh` lets become the latest release |
+| `examples/demo_corpus.rs` | a larger made-up corpus for demos and the site recording |
+| `scripts/package.sh` | a release archive: the binary plus a checksum-verified fzf |
+| `scripts/release-flags.sh` | whether a tag is published as latest, or as a prerelease |
+| `site/` | the website: `index.html`, `install.sh`, the VHS tape and `record.sh` that rebuilds the GIF |
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Unless you explicitly state
+otherwise, any contribution intentionally submitted for inclusion in this work,
+as defined in the Apache-2.0 license, shall be dual licensed as above, without
+any additional terms or conditions.

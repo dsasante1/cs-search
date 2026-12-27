@@ -191,10 +191,17 @@ fn present(opts: &Opts, rows: &[Row], re: &Regex) -> i32 {
         match interactive::run(rows, opts, re) {
             Some(code) => return code,
             None if opts.interactive => {
-                eprintln!("cs -i needs fzf on PATH");
+                eprintln!(
+                    "cs -i needs fzf 0.40 or newer that can run here (beside cs or on PATH); \
+                     any error from fzf is above"
+                );
                 return 127;
             }
-            None => eprintln!("fzf is not on PATH; printing results instead"),
+            None => {
+                eprintln!(
+                    "no fzf 0.40 or newer could run the picker here; printing results instead"
+                )
+            }
         }
     }
 
