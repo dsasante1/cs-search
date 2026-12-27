@@ -6,7 +6,6 @@
 use crate::output::{squash, Row};
 use crate::record::{take_chars, Record};
 use crate::scan;
-use chrono::{DateTime, Local};
 use serde_json::Value;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -95,7 +94,7 @@ fn first_prompt(path: &Path) -> Option<(SystemTime, PathBuf, Row)> {
             mtime,
             path.to_path_buf(),
             Row {
-                ts: DateTime::<Local>::from(mtime).format("%Y-%m-%d %H:%M").to_string(),
+                ts: crate::dates::local_minute_of(mtime),
                 project: if project.is_empty() { "?" } else { project }.to_owned(),
                 role: "sess".to_owned(),
                 sid: take_chars(r.session_id(), 8).to_owned(),

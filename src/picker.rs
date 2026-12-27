@@ -17,8 +17,94 @@ use std::path::{Path, PathBuf};
 /// the whole corpus for something that matches nearly everything.
 const MIN_QUERY: usize = 2;
 
-pub fn state_path() -> PathBuf {
-    std::env::temp_dir().join(format!("cs-picker-{}.json", std::process::id()))
+/// One picker run's private directory, holding the state file its key
+/// bindings read and write. A fixed `/tmp/cs-picker-<pid>.json` could be
+/// pre-created by another local user; this directory is created exclusively
+/// and readable by its owner alone, so nothing else can be standing at the
+/// path, and it is removed with everything in it when the run ends.
+pub struct StateDir {
+    dir: PathBuf,
+}
+
+impl StateDir {
+    pub fn create() -> std::io::Result<Self> {
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    fn create_in(base: &Path) -> std::io::Result<Self> {
+        let made = Self::make(base)?;
+        #[cfg(target_os = "linux")]
+        sweep_dead(base, &made.dir);
+        Ok(made)
+    }
+
+    fn make(base: &Path) -> std::io::Result<Self> {
+        for attempt in 0..32u32 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            let dir = base.join(format!("cs-picker-{}-{nanos:x}{attempt}", std::process::id()));
+            let mut b = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            match b.create(&dir) {
+                Ok(()) => return Ok(StateDir { dir }),
+                // Someone else's, or a collision: never use it, take another name.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("no free name for the picker's directory"))
+    }
+
+    pub fn state(&self) -> PathBuf {
+        self.dir.join("state.json")
+    }
+}
+
+/// Picker directories whose `cs` died before it could remove them — closed
+/// terminal, SIGTERM — which nothing else would ever clean up. Only a
+/// directory of the same owner as the one just made, named for a pid with no
+/// process in /proc, and untouched for a day, is removed; links are not
+/// followed. The age matters: /proc only shows this pid namespace, so a picker
+/// in another container sharing TMPDIR, or on another host sharing it over
+/// NFS, looks dead while it runs — but not a day idle. Without /proc mounted
+/// (a chroot) nothing can be told apart and nothing is swept.
+#[cfg(target_os = "linux")]
+fn sweep_dead(base: &Path, ours: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    const IDLE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    if !Path::new("/proc/self").exists() {
+        return;
+    }
+    let idle = |p: &Path| match std::fs::symlink_metadata(p).and_then(|m| m.modified()) {
+        Ok(t) => t.elapsed().is_ok_and(|e| e > IDLE),
+        Err(_) => true,
+    };
+    let Ok(me) = std::fs::metadata(ours).map(|m| m.uid()) else { return };
+    let Ok(entries) = std::fs::read_dir(base) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix("cs-picker-")) else {
+            continue;
+        };
+        let Some((pid, _)) = rest.split_once('-') else { continue };
+        let Ok(pid) = pid.parse::<u32>() else { continue };
+        if Path::new("/proc").join(pid.to_string()).exists() {
+            continue;
+        }
+        // symlink_metadata: a link named like ours is never followed.
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        if m.is_dir() && m.uid() == me && idle(&e.path()) && idle(&e.path().join("state.json")) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+impl Drop for StateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 pub fn save(path: &Path, o: &Opts) {
@@ -219,15 +305,89 @@ pub fn render_rows(w: &mut impl Write, rows: &[Row], hl: Option<&regex::Regex>) 
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("cs-picker-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_file(&p);
-        p
+    /// A state file inside its own private directory, removed with it when
+    /// the returned guard drops — the tests used to leave files in /tmp.
+    fn scratch(_name: &str) -> (StateDir, PathBuf) {
+        let d = StateDir::create().unwrap();
+        let p = d.state();
+        (d, p)
+    }
+
+    #[test]
+    fn the_state_directory_is_private_and_removed_with_its_contents() {
+        let d = StateDir::create().unwrap();
+        let p = d.state();
+        save(&p, &Opts::default());
+        let dir = p.parent().unwrap().to_path_buf();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "readable by its owner alone");
+        }
+        drop(d);
+        assert!(!dir.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dead_pickers_directory_is_swept_but_a_live_ones_is_not() {
+        let base = std::env::temp_dir().join(format!("cs-sweep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let gone = std::process::Command::new("true").spawn().unwrap();
+        let gone_pid = gone.id();
+        let _ = { gone }.wait();
+        let two_days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(172_800);
+        let age = |p: &Path| {
+            std::fs::File::open(p).unwrap().set_modified(two_days_ago).unwrap();
+        };
+        let dead = base.join(format!("cs-picker-{gone_pid}-abc0"));
+        std::fs::create_dir_all(&dead).unwrap();
+        std::fs::write(dead.join("state.json"), "{}").unwrap();
+        age(&dead.join("state.json"));
+        age(&dead);
+        // Dead by /proc, but touched recently: possibly a picker this process
+        // cannot see (another pid namespace), so kept.
+        let recent = base.join(format!("cs-picker-{gone_pid}-ghi0"));
+        std::fs::create_dir_all(&recent).unwrap();
+        // Alive (this test process) and as idle as the dead one: only /proc
+        // keeps it.
+        let live = base.join(format!("cs-picker-{}-def0", std::process::id()));
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("state.json"), "{}").unwrap();
+        age(&live.join("state.json"));
+        age(&live);
+        // Dead and its directory old, but its state toggled recently: a picker
+        // in use somewhere this process cannot see.
+        let toggled = base.join(format!("cs-picker-{gone_pid}-jkl0"));
+        std::fs::create_dir_all(&toggled).unwrap();
+        std::fs::write(toggled.join("state.json"), "{}").unwrap();
+        age(&toggled);
+        // Not a picker directory at all, and an old-style state file: untouched.
+        let other = base.join(format!("cs-picker-{gone_pid}.json"));
+        std::fs::write(&other, "{}").unwrap();
+
+        let made = StateDir::create_in(&base).unwrap();
+        assert!(!dead.exists(), "a dead picker's directory, a day idle, is swept");
+        assert!(recent.exists(), "a recently used one is kept even if its pid is not visible");
+        assert!(live.exists(), "a live picker's directory is kept");
+        assert!(toggled.exists(), "a recently toggled one is kept, whatever its directory's age");
+        assert!(other.exists());
+        drop(made);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_name_already_taken_is_never_used() {
+        let a = StateDir::create().unwrap();
+        let b = StateDir::create().unwrap();
+        assert_ne!(a.state(), b.state());
     }
 
     #[test]
     fn state_survives_a_round_trip() {
-        let p = scratch("roundtrip");
+        let (_dir, p) = scratch("roundtrip");
         let o = Opts {
             project: "dashqard".into(),
             role: "user".into(),
@@ -258,7 +418,7 @@ mod tests {
 
     #[test]
     fn a_corrupt_state_file_loads_defaults() {
-        let p = scratch("corrupt");
+        let (_dir, p) = scratch("corrupt");
         std::fs::write(&p, "{ not json").unwrap();
         assert_eq!(load(&p).chars, Opts::default().chars);
         let _ = std::fs::remove_file(&p);
@@ -266,7 +426,7 @@ mod tests {
 
     #[test]
     fn boolean_filters_flip() {
-        let p = scratch("flip");
+        let (_dir, p) = scratch("flip");
         save(&p, &Opts::default());
         toggle(&p, "tools", "");
         assert!(load(&p).tools);
@@ -282,7 +442,7 @@ mod tests {
 
     #[test]
     fn role_cycles_through_both_speakers_and_back_to_any() {
-        let p = scratch("role");
+        let (_dir, p) = scratch("role");
         save(&p, &Opts::default());
         for want in ["user", "assistant", ""] {
             toggle(&p, "role", "");
@@ -293,7 +453,7 @@ mod tests {
 
     #[test]
     fn the_project_key_narrows_then_widens() {
-        let p = scratch("project");
+        let (_dir, p) = scratch("project");
         save(&p, &Opts::default());
         toggle(&p, "project", "DashQard");
         assert_eq!(load(&p).project, "dashqard", "stored lowercased, as -P is");
@@ -307,7 +467,7 @@ mod tests {
 
     #[test]
     fn clear_resets_filters_but_stays_in_prompts_mode() {
-        let p = scratch("clear");
+        let (_dir, p) = scratch("clear");
         save(&p, &Opts { prompts: true, tools: true, project: "x".into(), ..Default::default() });
         toggle(&p, "clear", "");
         let o = load(&p);
@@ -318,7 +478,7 @@ mod tests {
 
     #[test]
     fn the_header_names_only_what_is_switched_on() {
-        let p = scratch("header");
+        let (_dir, p) = scratch("header");
         save(&p, &Opts { tools: true, role: "user".into(), ..Default::default() });
         let h = header(&p, "needle");
         // The key legend always names every key; it is the state line below it
@@ -337,7 +497,7 @@ mod tests {
     fn an_unfiltered_search_says_nothing_beyond_its_scope() {
         // The default state used to be six "off"/"any" readings. Its whole value
         // is being quiet until something is actually narrowing the search.
-        let p = scratch("quiet");
+        let (_dir, p) = scratch("quiet");
         save(&p, &Opts::default());
         let h = header(&p, "needle");
         let state = h.lines().nth(1).unwrap();
@@ -347,7 +507,7 @@ mod tests {
 
     #[test]
     fn turning_a_filter_off_again_removes_it_from_the_header() {
-        let p = scratch("header-toggle");
+        let (_dir, p) = scratch("header-toggle");
         save(&p, &Opts::default());
         toggle(&p, "tools", "");
         assert!(header(&p, "needle").contains("+tools"));
@@ -359,7 +519,7 @@ mod tests {
     #[test]
     fn the_header_distinguishes_a_default_from_its_opposite() {
         // thinking is on by default, so only its absence is worth a word.
-        let p = scratch("header-default");
+        let (_dir, p) = scratch("header-default");
         save(&p, &Opts { thinking: false, no_sub: true, ..Default::default() });
         let h = header(&p, "needle");
         assert!(h.contains("-thinking") && h.contains("-subagents"), "{h}");
@@ -368,7 +528,7 @@ mod tests {
 
     #[test]
     fn a_too_short_query_is_called_out_rather_than_silently_empty() {
-        let p = scratch("short");
+        let (_dir, p) = scratch("short");
         save(&p, &Opts::default());
         assert!(header(&p, "a").contains("at least"));
         assert!(!header(&p, "ab").contains("at least"));

@@ -11,7 +11,7 @@ not: how to work on the code.
 ## Commands
 
 ```sh
-cargo test                   # 221 unit + 187 integration, ~1s, no network or fixtures
+cargo test                   # 227 unit + 195 integration, ~1s, no network or fixtures
 cargo clippy --all-targets   # kept clean
 cargo fmt                    # rustfmt.toml sets use_small_heuristics = "Max"; keep it clean
 cargo test <substring>       # test names are sentences, so this reads well
@@ -60,8 +60,10 @@ types are skipped, missing fields become empty strings. Keep it that way.
   Piped output is byte-identical to what scripts already parse, and pays none of that cost.
 - Exit codes: `0` success, `1` nothing found (with a message on stderr — every listing says so
   rather than exiting silently), `2` usage error, `127` `-i` without a usable fzf. `cs resume`,
-  and the picker after alt-enter, exit with Claude Code's own status instead (128 + signal if
-  it was killed), so those codes can coincide with the ones above.
+  and the picker after alt-enter, `exec` Claude Code, so the exit status is Claude Code's own
+  (a death by signal included) and can coincide with the codes above.
+- `exec` skips destructors just like `exit()`: anything buffered, and the picker's private
+  state directory, must be dealt with before `resume::run` is reached.
 - `exit()` skips destructors, so every `BufWriter` is flushed by hand before it.
 
 ## Docs are tested

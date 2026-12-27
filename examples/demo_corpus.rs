@@ -15,7 +15,8 @@
 //! CLAUDE_HOME=/tmp/cs-demo cs 'rate limit'
 //! ```
 
-use chrono::{Duration, Local, SecondsFormat, TimeZone, Utc};
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp, ZonedDateTime};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -231,14 +232,18 @@ fn main() {
             i
         );
         let cwd = format!("/home/dev/{}", s.project);
-        let day = Local::now().date_naive() - Duration::days(s.days_ago);
-        let start = Local.from_local_datetime(&day.and_hms_opt(s.hour, 0, 0).unwrap()).unwrap();
+        let day = ZonedDateTime::now().date().checked_sub(Span::new().days(s.days_ago)).unwrap();
+        let start: Timestamp = day
+            .at(s.hour as i8, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::system())
+            .unwrap()
+            .timestamp();
+        let at = |minute: i64| start.checked_add(Span::new().minutes(minute)).unwrap();
         let mut minute = 0;
+        // Whole minutes, so the milliseconds the transcripts carry are always zero.
         let mut ts = || {
             minute += 2;
-            (start + Duration::minutes(minute))
-                .with_timezone(&Utc)
-                .to_rfc3339_opts(SecondsFormat::Millis, true)
+            at(minute).strftime("%Y-%m-%dT%H:%M:%S.000Z").to_string()
         };
         let mut records = Vec::new();
         let mut parent = String::new();
@@ -254,9 +259,8 @@ fn main() {
             if *role == "assistant" {
                 with_usage(&mut r, i, n);
             } else {
-                let ms = chrono::DateTime::parse_from_rfc3339(r["timestamp"].as_str().unwrap())
-                    .unwrap()
-                    .timestamp_millis();
+                let ms =
+                    r["timestamp"].as_str().unwrap().parse::<Timestamp>().unwrap().as_millisecond();
                 history.push_str(&line(&json!({
                     "display": text, "project": cwd, "timestamp": ms, "sessionId": sid,
                 })));
@@ -293,11 +297,11 @@ fn main() {
         std::fs::write(&path, body).unwrap();
         // `cs sessions` orders by modification time, which would otherwise be
         // the moment this ran for every session alike.
-        let last = start + Duration::minutes(minute);
+        let last = std::time::SystemTime::try_from(at(minute)).unwrap();
         std::fs::File::options()
             .write(true)
             .open(&path)
-            .and_then(|f| f.set_modified(last.into()))
+            .and_then(|f| f.set_modified(last))
             .unwrap();
     }
     std::fs::write(root.join("history.jsonl"), history).unwrap();

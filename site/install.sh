@@ -116,6 +116,58 @@ cleanup() {
   [ -z "${work:-}" ] || rm -rf "$work"
 }
 
+# Staging directories left by an earlier run killed between its two renames,
+# which nothing else would ever remove. Each carries its run's pid in its name
+# (.cs-search-stage.<pid>.XXXXXX) and the install directory it was swapping in
+# `origin`. One whose process still exists is a run in progress and is left
+# alone, and so is any stage under an hour old: a pid only says something in
+# this pid namespace, and a run in another container sharing the directory,
+# or one from an installer that recorded no pid, looks dead while it works.
+#
+# What a dead run moved aside is treated the way cleanup() would have: put
+# back where it came from if that place is now empty, otherwise dropped — and
+# only ever if it carries the marker. Anything it cannot place or remove is
+# named and left; a sweep never stops the install it runs in.
+sweep_stale_stages() {
+  for left in "$(dirname "$dir")"/.cs-search-stage.*; do
+    # Only real directories this user owns: under a parent others can write
+    # to (CS_INSTALL_DIR=/tmp/x), anyone could plant a stage for it to act on.
+    [ -d "$left" ] && [ ! -L "$left" ] && [ -O "$left" ] || continue
+    [ -n "$(find "$left" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue
+    owner=${left##*/.cs-search-stage.}
+    owner=${owner%%.*}
+    case "$owner" in
+      '' | *[!0-9]*) ;;
+      # Alive by any test that can tell: kill -0 (ours), /proc (Linux, any
+      # owner), ps -p (elsewhere; BusyBox lacks -p, so it is not the only one).
+      *) if kill -0 "$owner" 2>/dev/null || [ -d "/proc/$owner" ] ||
+        ps -p "$owner" >/dev/null 2>&1; then continue; fi ;;
+    esac
+    if [ -e "$left/old" ] || [ -L "$left/old" ]; then
+      if [ -L "$left/old" ] || [ ! -d "$left/old" ] || [ ! -f "$left/old/$MARKER" ]; then
+        say "left $left alone: it holds something that is not an install of this tool; remove it if you do not need it"
+        continue
+      fi
+      origin=$(cat "$left/origin" 2>/dev/null || true)
+      # A run only ever swaps an install beside its stage, so an origin
+      # anywhere else was not written by one; nothing is moved out of here.
+      if [ -z "$origin" ]; then
+        say "left $left alone: it holds an earlier install with no record of where it came from; remove it if you do not need it"
+        continue
+      fi
+      if [ "$(dirname "$origin")" != "$(dirname "$left")" ]; then
+        say "left $left alone: it says it came from $origin, outside $(dirname "$left"), which no install run writes; remove it if you do not need it"
+        continue
+      fi
+      if [ ! -e "$origin" ]; then
+        mv "$left/old" "$origin" 2>/dev/null && say "restored an interrupted install to $origin" ||
+          { say "left $left alone: could not restore it to $origin"; continue; }
+      fi
+    fi
+    rm -rf "$left" 2>/dev/null || say "could not remove $left; remove it by hand"
+  done
+}
+
 main() {
   repo=https://github.com/dsasante1/cs-search
   base=${CS_RELEASE_URL:-$repo/releases/latest/download}
@@ -154,7 +206,9 @@ main() {
   # under names nobody else can be using.
   mkdir -p "$(dirname "$dir")" "$bin" || die "cannot create $(dirname "$dir") or $bin"
   check_paths
-  stage=$(mktemp -d "$(dirname "$dir")/.cs-search-stage.XXXXXX")
+  sweep_stale_stages
+  stage=$(mktemp -d "$(dirname "$dir")/.cs-search-stage.$$.XXXXXX")
+  printf '%s\n' "$dir" >"$stage/origin"
   cp -R "$work/$name" "$stage/new"
   if [ -e "$dir" ]; then mv "$dir" "$stage/old"; fi
   mv "$stage/new" "$dir"

@@ -23,35 +23,41 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// `None` means no fzf could run the picker — none found, all too old, or the
-/// one started failed by itself (it has printed why); the caller decides
-/// whether that is an error (`-i` was asked for) or a reason to print results
-/// instead. After alt-enter, `Some` carries the resumed session's status.
-pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Option<i32> {
+/// Why the picker could not run; the caller decides whether that is an error
+/// (`-i` was asked for) or a reason to print results instead, and says which.
+pub enum Unavailable {
+    /// No fzf found, all too old, or the one started failed by itself (it has
+    /// printed why).
+    Fzf,
+    /// No private directory for the picker's state (already reported).
+    StateDir,
+}
+
+/// The picker's exit code, or why there was no picker. After alt-enter this
+/// process becomes Claude Code and does not return at all, unless starting it
+/// failed.
+pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Result<i32, Unavailable> {
     let exe =
         std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "cs".into());
-    let state = picker::state_path();
+    let dir = match picker::StateDir::create() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!(
+                "cs: no private directory for the picker under {}: {e}",
+                std::env::temp_dir().display()
+            );
+            return Err(Unavailable::StateDir);
+        }
+    };
+    let state = dir.state();
     picker::save(&state, opts);
 
     let args = fzf_args(&exe, &state, opts);
     let candidates = fzf_candidates(std::env::current_exe().ok().as_deref());
-    let resumed = PathBuf::from(format!("{}.resumed", state.display()));
-    // A marker left by an earlier process with this pid — killed while Claude
-    // Code ran — must not make this run's fzf failure look like a resume.
-    let _ = std::fs::remove_file(&resumed);
     let spawned = usable_fzf(&candidates).and_then(|fzf| {
-        Command::new(fzf)
-            .args(&args)
-            .env(RESUME_MARKER_ENV, &resumed)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .ok()
+        Command::new(fzf).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()
     });
-    let Some(mut child) = spawned else {
-        let _ = std::fs::remove_file(&state);
-        return None;
-    };
+    let mut child = spawned.ok_or(Unavailable::Fzf)?;
 
     if let Some(mut stdin) = child.stdin.take() {
         let mut buf: Vec<u8> = Vec::new();
@@ -60,32 +66,36 @@ pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Option<i32> {
     }
 
     let out = child.wait_with_output();
-    let _ = std::fs::remove_file(&state);
-    let became_resume = std::fs::remove_file(&resumed).is_ok();
-    let Ok(out) = out else { return Some(1) };
-    if became_resume {
-        // fzf was replaced by `cs resume`; its status is the session's.
-        return Some(crate::resume::exit_code(out.status));
+    drop(dir);
+    let Ok(out) = out else { return Ok(1) };
+    if out.status.code().is_none() {
+        // Killed by a signal: not a choice, and not a success.
+        return Ok(crate::resume::exit_code(out.status));
     }
     if fzf_failed(out.status.code()) {
         // fzf has printed why; the caller falls back as if there were no fzf.
-        return None;
+        return Err(Unavailable::Fzf);
     }
 
     // --print-query puts the final query first, so the transcript is opened
-    // highlighting what the user last typed, not what they originally ran.
+    // highlighting what the user last typed, not what they originally ran;
+    // --expect puts the key that ended the picker second.
     let text = String::from_utf8_lossy(&out.stdout);
     let mut lines = text.lines();
     let query = lines.next().unwrap_or("").to_owned();
+    let key = lines.next().unwrap_or("").to_owned();
     let Some(sid) = lines.next().and_then(|l| l.split('\t').next()).map(str::trim) else {
-        return Some(0);
+        return Ok(0);
     };
     if sid.is_empty() {
-        return Some(0);
+        return Ok(0);
+    }
+    if key == "alt-enter" {
+        return Ok(crate::resume::run_on_terminal(sid));
     }
 
     let jump = show::pattern(&query);
-    Some(show::run_with(
+    Ok(show::run_with(
         sid,
         &show::ShowOpts { highlight: jump.clone(), at: jump, pager: true, ..Default::default() },
     ))
@@ -132,11 +142,11 @@ fn fzf_args(exe: &str, state: &Path, opts: &Opts) -> Vec<String> {
         // {2} is the hidden project column of the highlighted row.
         format!("--bind=alt-p:{}", key("project", "{2}")),
         format!("--bind=alt-c:{}", key("clear", "")),
-        // `become` replaces fzf with Claude Code, so the session takes over the
-        // terminal cleanly instead of running underneath a live picker. It
-        // inherits fzf's stdout, which is this process's capture pipe, so the
-        // terminal is handed over explicitly or Claude Code draws into the pipe.
-        format!("--bind=alt-enter:become({e} resume {{1}} </dev/tty >/dev/tty)"),
+        // alt-enter ends the picker and names itself on the second output
+        // line; this process then becomes Claude Code. Having fzf `become` a
+        // resume instead left two `cs` processes around the live session, and
+        // Ctrl-C reaching them handed the terminal back to the shell.
+        "--expect=alt-enter".into(),
     ]
 }
 
@@ -160,15 +170,8 @@ fn fzf_candidates(exe: Option<&Path>) -> Vec<PathBuf> {
     bundled.into_iter().chain([PathBuf::from(name)]).collect()
 }
 
-/// Set on fzf's environment, and so inherited by `cs resume` when alt-enter
-/// `become`s it: resume touches this path, which is how the picker tells
-/// Claude Code's exit status apart from fzf's own once `become` has run.
-pub const RESUME_MARKER_ENV: &str = "CS_PICKER_RESUMED";
-
 /// Whether fzf itself failed — its error exit, 2: no terminal, an option it
 /// rejects — rather than the user choosing nothing (1, 130) or something (0).
-/// Only asked when no resume happened: after `become` the status is Claude
-/// Code's, and is passed on as it is.
 fn fzf_failed(code: Option<i32>) -> bool {
     code == Some(2)
 }
@@ -386,14 +389,13 @@ mod tests {
     }
 
     #[test]
-    fn alt_enter_hands_the_terminal_to_claude_code() {
-        let b = arg_starting("--bind=alt-enter:");
-        assert!(b.contains("become("), "resume must replace fzf, not nest under it: {b}");
+    fn alt_enter_ends_the_picker_rather_than_nesting_a_resume_inside_it() {
+        let all = args();
+        assert!(all.iter().any(|a| a == "--expect=alt-enter"), "{all:?}");
         assert!(
-            b.contains("</dev/tty >/dev/tty)"),
-            "become inherits fzf's stdout, cs's capture pipe; the terminal must be handed over: {b}"
+            !all.iter().any(|a| a.contains("become(")),
+            "a resume run from inside fzf leaves cs processes around the session: {all:?}"
         );
-        assert!(b.contains("resume {1}"), "{b}");
     }
 
     #[test]

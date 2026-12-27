@@ -189,19 +189,22 @@ fn present(opts: &Opts, rows: &[Row], re: &Regex) -> i32 {
     // the terminal, the way --plain does.
     if opts.interactive || (tty && !opts.plain && !opts.grouping.chrono()) {
         match interactive::run(rows, opts, re) {
-            Some(code) => return code,
-            None if opts.interactive => {
+            Ok(code) => return code,
+            Err(interactive::Unavailable::Fzf) if opts.interactive => {
                 eprintln!(
                     "cs -i needs fzf 0.40 or newer that can run here (beside cs or on PATH); \
                      any error from fzf is above"
                 );
                 return 127;
             }
-            None => {
+            Err(interactive::Unavailable::Fzf) => {
                 eprintln!(
                     "no fzf 0.40 or newer could run the picker here; printing results instead"
                 )
             }
+            // Already reported; not an fzf problem, so not 127.
+            Err(interactive::Unavailable::StateDir) if opts.interactive => return 1,
+            Err(interactive::Unavailable::StateDir) => eprintln!("printing results instead"),
         }
     }
 
@@ -622,7 +625,7 @@ fn history_command(args: &[OsString]) -> i32 {
     if opts.json {
         history::report_json(&mut w, &h, list.then_some(&rows[..]));
     } else {
-        history::report(&mut w, &h, chrono::Local::now().date_naive());
+        history::report(&mut w, &h, crate::dates::today());
         if list {
             let _ = writeln!(
                 w,
