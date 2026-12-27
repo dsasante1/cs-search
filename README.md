@@ -569,7 +569,7 @@ From source, with a Rust toolchain:
 cargo install --git https://github.com/dsasante1/cs-search --locked
 ```
 
-That builds the tip of `main`; add `--tag v0.2.0` for a tagged release instead,
+That builds the tip of `main`; add `--tag v0.2.1` for a tagged release instead,
 or run `cargo install --path .` from a clone. Built this way, `cs` uses the fzf
 on your `PATH`. The crate is not on crates.io: the name `cs` is already taken
 there, so `cargo install cs` installs something else entirely.
