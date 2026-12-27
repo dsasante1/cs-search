@@ -2,7 +2,7 @@
 
 `cs` — a Rust CLI that searches Claude Code conversation history (`~/.claude/projects/**/*.jsonl`
 plus `~/.claude/history.jsonl`). Single binary, no runtime deps except `fzf` for the picker,
-which release archives bundle beside the binary (`interactive::fzf_program`).
+which release archives bundle beside the binary (`interactive::fzf_candidates`).
 
 **Read `README.md` first for user-facing behaviour.** It is long and current: every subcommand,
 flag, output rendering and design rationale is there. This file covers only what the README does
@@ -11,7 +11,7 @@ not: how to work on the code.
 ## Commands
 
 ```sh
-cargo test                   # 216 unit + 158 integration, ~0.5s, no network or fixtures
+cargo test                   # 221 unit + 187 integration, ~1s, no network or fixtures
 cargo clippy --all-targets   # kept clean
 cargo fmt                    # rustfmt.toml sets use_small_heuristics = "Max"; keep it clean
 cargo test <substring>       # test names are sentences, so this reads well
@@ -59,7 +59,9 @@ types are skipped, missing fields become empty strings. Keep it that way.
 - **Colour, grouping, the picker, the summary line and the empty-result probes are terminal-only.**
   Piped output is byte-identical to what scripts already parse, and pays none of that cost.
 - Exit codes: `0` success, `1` nothing found (with a message on stderr — every listing says so
-  rather than exiting silently), `2` usage error, `127` `-i` without fzf.
+  rather than exiting silently), `2` usage error, `127` `-i` without a usable fzf. `cs resume`,
+  and the picker after alt-enter, exit with Claude Code's own status instead (128 + signal if
+  it was killed), so those codes can coincide with the ones above.
 - `exit()` skips destructors, so every `BufWriter` is flushed by hand before it.
 
 ## Docs are tested

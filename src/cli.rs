@@ -589,6 +589,28 @@ mod tests {
         }
     }
 
+    /// The website's examples are copied as often as the README's, and nothing
+    /// else reads them.
+    #[test]
+    fn every_flag_shown_on_the_website_is_documented_too() {
+        let site = include_str!("../site/index.html");
+        let described = USAGE.split("EXAMPLES").next().unwrap();
+        for chunk in site.split("<code>").skip(1) {
+            let code = chunk.split("</code>").next().unwrap();
+            let Some(line) = code.trim().strip_prefix("cs ") else { continue };
+            for token in line.split_whitespace() {
+                let flag = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+                if !flag.starts_with('-') || flag.len() < 2 || flag.as_bytes()[1].is_ascii_digit() {
+                    continue;
+                }
+                assert!(
+                    described.contains(flag),
+                    "the website shows {flag} but the help page never describes it"
+                );
+            }
+        }
+    }
+
     /// The README's examples are copied at least as often as the help page's,
     /// and drift the same way — `--prices` was documented there and nowhere
     /// else until this test went looking. Only `cs`'s own invocations are

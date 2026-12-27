@@ -62,7 +62,7 @@ are keys rather than flags you have to quit and retype:
 | | |
 |---|---|
 | `enter` | open the session, at the match, in a pager |
-| `alt-enter` | resume the session in Claude Code |
+| `alt-enter` | resume the session in Claude Code (`cs` then exits with its status) |
 | `alt-t` / `alt-h` / `alt-s` | tool blocks · thinking blocks · subagent messages |
 | `alt-r` | cycle role: any → user → assistant |
 | `alt-x` | thread context: the turns either side of the match |
@@ -71,8 +71,8 @@ are keys rather than flags you have to quit and retype:
 
 The header names only the filters that are actually on, so an unnarrowed search
 says nothing and the line's presence is itself the signal. The bindings use `transform-header` and
-`become`, so they want a reasonably recent fzf — 0.38 or newer, and 0.74 and
-0.77 are what this was tested against. Release archives bundle one, so this
+`become`, so they want a reasonably recent fzf — 0.40 or newer, which is when
+`transform-header` arrived; 0.74 and 0.77 are what this was tested against. Release archives bundle one, so this
 only matters for a build from source. Without fzf at all, results are printed
 instead.
 
@@ -554,10 +554,15 @@ curl -fsSL https://dsasante1.github.io/cs-search/install.sh | sh
 That downloads the latest release for Linux (x86_64, arm64) or macOS (Intel,
 Apple Silicon), checks it against its published SHA-256, unpacks it into
 `~/.local/share/cs-search` and links `~/.local/bin/cs` to it. Nothing else is
-needed: the binary is static, and the archive carries the fzf the picker was
+needed: the Linux binaries are fully static, the macOS ones need only the
+system libraries every Mac has, and the archive carries the fzf the picker was
 tested with. That fzf stays beside `cs`, off your `PATH`, so an fzf you already
-have is neither replaced nor shadowed. Running the same command again upgrades;
-deleting that directory and the link uninstalls. The archives are also on the
+have is neither replaced nor shadowed; if it cannot start, the one on `PATH` is
+used instead. Running the same command again upgrades; deleting that directory
+and the link uninstalls. `CS_INSTALL_DIR` and `CS_BIN_DIR` move the two places.
+The installer refuses an install directory it did not create, since upgrades
+replace it whole, and will not overwrite a `cs` that is not its own link — the
+`cs` launcher Coursier installs, for one. The archives are also on the
 [releases page](https://github.com/dsasante1/cs-search/releases) for unpacking
 by hand — on macOS, one downloaded through a browser is quarantined by
 Gatekeeper until `xattr -d com.apple.quarantine cs fzf`, because the binaries
@@ -588,13 +593,19 @@ be answered out of a different login's history — a wrong answer that looks lik
 a right one. `CLAUDE_HOME` still wins where both are set.
 
 `cs -i` shells out to fzf: the one beside the `cs` binary if a release archive
-put one there, otherwise whichever is on `PATH`. Nothing else is required at
+put one there, otherwise — or if that one will not start, or is older than
+0.40 — whichever is on `PATH`. Nothing else is required at
 runtime.
 
 Releases are cut by pushing a `v*` tag matching `Cargo.toml`'s version:
-`.github/workflows/release.yml` tests, builds static binaries, bundles each
+`.github/workflows/release.yml` tests, builds the binaries, bundles each
 with the fzf version pinned in that workflow (verified against fzf's published
-checksums by `scripts/package.sh`), and publishes them.
+checksums by `scripts/package.sh`), and publishes them. Only a plain
+`vMAJOR.MINOR.PATCH` tag is published as a full release; any other shape
+(`v0.3.0-rc.1`) is a prerelease, which the installer never picks up. Each run
+ends by marking the highest published full release as latest, so to withdraw
+a bad one, mark it a prerelease or delete it rather than moving "latest" by
+hand — the next release would move it back.
 
 ## How it works
 
@@ -734,8 +745,11 @@ makes the suite fail.
 | `src/picker.rs` | filter state shared with fzf's key bindings |
 | `src/output.rs` | flat, grouped and JSON rendering; colour and highlighting |
 | `tests/cli.rs` | end-to-end tests against a synthetic corpus |
+| `tests/install.rs` | `site/install.sh` run against a stub release: what it must refuse |
+| `tests/release.rs` | which tags `scripts/release-flags.sh` lets become the latest release |
 | `examples/demo_corpus.rs` | a larger made-up corpus for demos and the site recording |
 | `scripts/package.sh` | a release archive: the binary plus a checksum-verified fzf |
+| `scripts/release-flags.sh` | whether a tag is published as latest, or as a prerelease |
 | `site/` | the website: `index.html`, `install.sh`, the VHS tape and `record.sh` that rebuilds the GIF |
 
 ## License

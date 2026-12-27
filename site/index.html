@@ -110,7 +110,7 @@
       <button type="button" id="copy" aria-label="Copy install command">Copy</button>
     </div>
     <p class="note">Linux (x86_64, arm64) and macOS (Intel, Apple Silicon). Nothing else to install:
-      the download is a static binary bundled with the <a href="https://github.com/junegunn/fzf">fzf</a>
+      the download is a single binary bundled with the <a href="https://github.com/junegunn/fzf">fzf</a>
       its picker was tested with. Run it again to upgrade.
       <a href="https://github.com/dsasante1/cs-search/releases">Archives</a> ·
       <a href="install.sh">read the script</a> ·
@@ -193,9 +193,12 @@
       <li>It reads <code>~/.claude/projects</code> and <code>~/.claude/history.jsonl</code>
         (or <code>$CLAUDE_HOME</code>). It has no network code and no telemetry.</li>
       <li>The installer downloads one archive from GitHub Releases, checks its SHA-256, and
-        writes only to <code>~/.local/share/cs-search</code> and <code>~/.local/bin/cs</code>.</li>
+        installs into <code>~/.local/share/cs-search</code> with a link at <code>~/.local/bin/cs</code>.
+        It refuses a directory it did not create and never overwrites another program's
+        <code>cs</code>.</li>
       <li>HTML exports are self-contained, with no fonts or scripts fetched from anywhere.</li>
-      <li>The only programs it runs are its bundled <code>fzf</code> for the picker, your pager for
+      <li>The only programs it runs are <code>fzf</code> for the picker (the bundled one, else
+        yours), your pager for
         <code>cs show</code>, and <code>claude</code> when you ask to resume a session.</li>
     </ul>
   </section>
