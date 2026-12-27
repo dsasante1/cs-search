@@ -356,34 +356,182 @@ fn a_relative_link_is_judged_from_its_own_directory_not_the_callers() {
     assert_eq!(std::fs::read_link(bin.join("cs")).unwrap(), PathBuf::from("other/cs"));
 }
 
+/// A pid that names no live process: a child that has already exited.
+fn dead_pid() -> u32 {
+    let gone = Command::new("true").spawn().unwrap();
+    let pid = gone.id();
+    let _ = { gone }.wait();
+    pid
+}
+
+/// A staging directory as a run killed mid-swap leaves it: what it moved
+/// aside in `old`, carrying the marker, and where that came from in `origin`.
+fn stage(parent: &Path, name: &str, origin: Option<&Path>, marked: bool) -> PathBuf {
+    let s = parent.join(name);
+    std::fs::create_dir_all(s.join("old")).unwrap();
+    std::fs::write(s.join("old/cs"), "#!/bin/sh\necho restored\n").unwrap();
+    if marked {
+        std::fs::write(s.join("old/.cs-search-install"), "").unwrap();
+    }
+    if let Some(o) = origin {
+        std::fs::write(s.join("origin"), format!("{}\n", o.display())).unwrap();
+    }
+    age(&s);
+    s
+}
+
+/// Two hours ago, past the hour under which every stage is left alone. Set
+/// through the file API rather than `touch -d`, which BusyBox rejects.
+fn age(p: &Path) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    std::fs::File::open(p).unwrap().set_modified(then).unwrap();
+}
+
 #[test]
 fn staging_left_by_a_killed_run_is_swept_but_a_live_runs_is_not() {
     let w = World::new();
     let (dir, bin) = w.default_dirs();
     let parent = dir.parent().unwrap().to_path_buf();
     std::fs::create_dir_all(&parent).unwrap();
-    // A run that has exited: its pid names no process any more.
-    let gone = Command::new("true").spawn().unwrap();
-    let gone_pid = gone.id();
-    let _ = { gone }.wait();
-    let stale = parent.join(format!(".cs-search-stage.{gone_pid}.abc123"));
-    std::fs::create_dir_all(stale.join("old")).unwrap();
-    std::fs::write(stale.join("old/.cs-search-install"), "").unwrap();
-    // Left by an earlier installer that did not put a pid in the name.
-    let unnamed = parent.join(".cs-search-stage.XyZ123");
-    std::fs::create_dir_all(unnamed.join("new")).unwrap();
+    let gone = dead_pid();
+    // Dead, and its install is back in place (here: this run's own target).
+    let stale = stage(&parent, &format!(".cs-search-stage.{gone}.abc123"), Some(&dir), true);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(".cs-search-install"), "").unwrap();
     // A run still going: this test process stands in for it.
-    let live = parent.join(format!(".cs-search-stage.{}.def456", std::process::id()));
-    std::fs::create_dir_all(live.join("old")).unwrap();
+    let live =
+        stage(&parent, &format!(".cs-search-stage.{}.def456", std::process::id()), None, true);
     // Dead, but what it moved aside is not an install of ours: kept.
-    let foreign = parent.join(format!(".cs-search-stage.{gone_pid}.ghi789"));
-    std::fs::create_dir_all(foreign.join("old")).unwrap();
-    std::fs::write(foreign.join("old/data"), "keep me").unwrap();
+    let foreign = stage(&parent, &format!(".cs-search-stage.{gone}.ghi789"), None, false);
+    // Made by the released installer (no pid in the name) a moment ago: its
+    // run may still be going, so it is kept.
+    let young = parent.join(".cs-search-stage.XyZ123");
+    std::fs::create_dir_all(young.join("new")).unwrap();
 
     let o = w.install(&dir, &bin);
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(!stale.exists(), "a dead run's staging is swept");
-    assert!(!unnamed.exists(), "staging from before pids were recorded is swept");
     assert!(live.exists(), "a live run's staging is left alone");
-    assert_eq!(std::fs::read_to_string(foreign.join("old/data")).unwrap(), "keep me");
+    assert!(foreign.join("old/cs").exists(), "unmarked content is never removed");
+    assert!(young.exists(), "an unpidded stage under an hour old may be live");
+}
+
+#[test]
+fn an_install_a_killed_run_moved_aside_is_put_back_not_deleted() {
+    let w = World::new();
+    let (dir, bin) = w.default_dirs();
+    let parent = dir.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&parent).unwrap();
+    // A run killed between its two renames: its install exists only here.
+    let other = parent.join("other-install");
+    let left =
+        stage(&parent, &format!(".cs-search-stage.{}.abc123", dead_pid()), Some(&other), true);
+
+    let o = w.install(&dir, &bin);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!left.exists());
+    assert!(other.join("cs").exists(), "the interrupted install is restored where it was");
+    assert!(stderr(&o).contains("restored"), "{}", stderr(&o));
+}
+
+#[test]
+fn a_stale_stage_that_cannot_be_removed_does_not_stop_the_install() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let (dir, bin) = w.default_dirs();
+    let parent = dir.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&parent).unwrap();
+    let left = parent.join(format!(".cs-search-stage.{}.abc123", dead_pid()));
+    std::fs::create_dir_all(left.join("locked/inner")).unwrap();
+    std::fs::set_permissions(left.join("locked"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    age(&left);
+
+    let o = w.install(&dir, &bin);
+    std::fs::set_permissions(left.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(runs(&bin.join("cs")).as_deref(), Some("stub-cs"));
+    assert!(stderr(&o).contains("could not remove"), "{}", stderr(&o));
+}
+
+#[test]
+fn a_stage_never_restores_outside_its_own_parent() {
+    let w = World::new();
+    let (dir, bin) = w.default_dirs();
+    let parent = dir.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&parent).unwrap();
+    // An origin a run could not have written: somewhere outside the parent.
+    let elsewhere = w.path("home/.config/autostart");
+    // Its parent exists, so a move there would succeed if it were allowed.
+    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    let left =
+        stage(&parent, &format!(".cs-search-stage.{}.abc123", dead_pid()), Some(&elsewhere), true);
+
+    let o = w.install(&dir, &bin);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!elsewhere.exists(), "nothing is moved outside the stage's parent");
+    assert!(left.join("old/cs").exists(), "the stage is left as it was, and named");
+    assert!(stderr(&o).contains("left"), "{}", stderr(&o));
+}
+
+#[test]
+fn a_symlinked_old_is_never_restored() {
+    let w = World::new();
+    let (dir, bin) = w.default_dirs();
+    let parent = dir.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&parent).unwrap();
+    let real = w.path("home/real-install");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join(".cs-search-install"), "").unwrap();
+    let target = parent.join("would-be-restored");
+    let left = parent.join(format!(".cs-search-stage.{}.abc123", dead_pid()));
+    std::fs::create_dir_all(&left).unwrap();
+    std::os::unix::fs::symlink(&real, left.join("old")).unwrap();
+    std::fs::write(left.join("origin"), format!("{}\n", target.display())).unwrap();
+    age(&left);
+
+    let o = w.install(&dir, &bin);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(std::fs::symlink_metadata(&target).is_err(), "a link is not restored as an install");
+}
+
+#[test]
+fn an_unpidded_stage_over_an_hour_old_is_swept() {
+    let w = World::new();
+    let (dir, bin) = w.default_dirs();
+    let parent = dir.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(parent.join(".cs-search-stage.XyZ123/new")).unwrap();
+    age(&parent.join(".cs-search-stage.XyZ123"));
+
+    let o = w.install(&dir, &bin);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!parent.join(".cs-search-stage.XyZ123").exists());
+}
+
+#[test]
+fn a_recent_stage_whose_pid_looks_dead_is_left_alone() {
+    let w = World::new();
+    let (dir, bin) = w.default_dirs();
+    let parent = dir.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&parent).unwrap();
+    // A run in another pid namespace looks dead from here; it is minutes old.
+    let busy = parent.join(format!(".cs-search-stage.{}.abc123", dead_pid()));
+    std::fs::create_dir_all(busy.join("new")).unwrap();
+
+    let o = w.install(&dir, &bin);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(busy.join("new").exists(), "a stage under an hour old may belong to a live run");
+}
+
+#[test]
+fn an_earlier_install_with_no_recorded_origin_is_kept_and_named() {
+    let w = World::new();
+    let (dir, bin) = w.default_dirs();
+    let parent = dir.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&parent).unwrap();
+    let left = stage(&parent, ".cs-search-stage.XyZ789", None, true);
+
+    let o = w.install(&dir, &bin);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(left.join("old/cs").exists(), "where it belongs is unknown, so it is not dropped");
+    assert!(stderr(&o).contains("no record of where it came from"), "{}", stderr(&o));
 }
