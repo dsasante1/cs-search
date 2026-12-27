@@ -10,10 +10,10 @@
 //! state file between the processes fzf spawns — see `picker`.
 //!
 //! Release archives carry their own fzf beside the binary, and that copy is
-//! preferred over whatever `PATH` holds: the bindings need fzf 0.38, and the
-//! packaged fzf on a still-supported distribution (Ubuntu 22.04's 0.29) is
-//! older than that, so "fzf is installed" was not the same as "the picker
-//! works".
+//! preferred over whatever `PATH` holds: the bindings need fzf 0.40 (for
+//! `transform-header`), and the packaged fzf on still-supported distributions
+//! (Ubuntu 22.04's 0.29, Debian 12's 0.38) is older than that, so "fzf is
+//! installed" was not the same as "the picker works".
 
 use crate::cli::Opts;
 use crate::output::Row;
@@ -23,8 +23,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// `None` means fzf is not installed; the caller decides whether that is an
-/// error (`-i` was asked for) or a reason to print results instead.
+/// `None` means no fzf could run the picker — none found, all too old, or the
+/// one started failed by itself (it has printed why); the caller decides
+/// whether that is an error (`-i` was asked for) or a reason to print results
+/// instead. After alt-enter, `Some` carries the resumed session's status.
 pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Option<i32> {
     let exe =
         std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "cs".into());
@@ -32,12 +34,24 @@ pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Option<i32> {
     picker::save(&state, opts);
 
     let args = fzf_args(&exe, &state, opts);
-    let mut child = Command::new(fzf_program(std::env::current_exe().ok().as_deref()))
-        .args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .ok()?;
+    let candidates = fzf_candidates(std::env::current_exe().ok().as_deref());
+    let resumed = PathBuf::from(format!("{}.resumed", state.display()));
+    // A marker left by an earlier process with this pid — killed while Claude
+    // Code ran — must not make this run's fzf failure look like a resume.
+    let _ = std::fs::remove_file(&resumed);
+    let spawned = usable_fzf(&candidates).and_then(|fzf| {
+        Command::new(fzf)
+            .args(&args)
+            .env(RESUME_MARKER_ENV, &resumed)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .ok()
+    });
+    let Some(mut child) = spawned else {
+        let _ = std::fs::remove_file(&state);
+        return None;
+    };
 
     if let Some(mut stdin) = child.stdin.take() {
         let mut buf: Vec<u8> = Vec::new();
@@ -47,7 +61,16 @@ pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Option<i32> {
 
     let out = child.wait_with_output();
     let _ = std::fs::remove_file(&state);
+    let became_resume = std::fs::remove_file(&resumed).is_ok();
     let Ok(out) = out else { return Some(1) };
+    if became_resume {
+        // fzf was replaced by `cs resume`; its status is the session's.
+        return Some(crate::resume::exit_code(out.status));
+    }
+    if fzf_failed(out.status.code()) {
+        // fzf has printed why; the caller falls back as if there were no fzf.
+        return None;
+    }
 
     // --print-query puts the final query first, so the transcript is opened
     // highlighting what the user last typed, not what they originally ran.
@@ -110,8 +133,10 @@ fn fzf_args(exe: &str, state: &Path, opts: &Opts) -> Vec<String> {
         format!("--bind=alt-p:{}", key("project", "{2}")),
         format!("--bind=alt-c:{}", key("clear", "")),
         // `become` replaces fzf with Claude Code, so the session takes over the
-        // terminal cleanly instead of running underneath a live picker.
-        format!("--bind=alt-enter:become({e} resume {{1}})"),
+        // terminal cleanly instead of running underneath a live picker. It
+        // inherits fzf's stdout, which is this process's capture pipe, so the
+        // terminal is handed over explicitly or Claude Code draws into the pipe.
+        format!("--bind=alt-enter:become({e} resume {{1}} </dev/tty >/dev/tty)"),
     ]
 }
 
@@ -121,17 +146,78 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// The fzf beside `exe` if one was shipped there, otherwise plain `fzf` for a
-/// `PATH` lookup. The path is resolved first because the installer links
-/// `~/.local/bin/cs` to the directory the archive was unpacked into, and macOS
-/// reports the executable as invoked rather than following that link — the
-/// sibling of the link is the wrong directory.
-fn fzf_program(exe: Option<&Path>) -> PathBuf {
+/// The fzfs to try, in order: the one beside `exe` if one was shipped there,
+/// then plain `fzf` for a `PATH` lookup. The path is resolved first because the
+/// installer links `~/.local/bin/cs` to the directory the archive was unpacked
+/// into, and macOS reports the executable as invoked rather than following that
+/// link — the sibling of the link is the wrong directory.
+fn fzf_candidates(exe: Option<&Path>) -> Vec<PathBuf> {
     let name = format!("fzf{}", std::env::consts::EXE_SUFFIX);
-    exe.and_then(|e| std::fs::canonicalize(e).ok())
+    let bundled = exe
+        .and_then(|e| std::fs::canonicalize(e).ok())
         .and_then(|e| e.parent().map(|d| d.join(&name)))
-        .filter(|f| f.is_file())
-        .unwrap_or_else(|| PathBuf::from(name))
+        .filter(|f| f.is_file());
+    bundled.into_iter().chain([PathBuf::from(name)]).collect()
+}
+
+/// Set on fzf's environment, and so inherited by `cs resume` when alt-enter
+/// `become`s it: resume touches this path, which is how the picker tells
+/// Claude Code's exit status apart from fzf's own once `become` has run.
+pub const RESUME_MARKER_ENV: &str = "CS_PICKER_RESUMED";
+
+/// Whether fzf itself failed — its error exit, 2: no terminal, an option it
+/// rejects — rather than the user choosing nothing (1, 130) or something (0).
+/// Only asked when no resume happened: after `become` the status is Claude
+/// Code's, and is passed on as it is.
+fn fzf_failed(code: Option<i32>) -> bool {
+    code == Some(2)
+}
+
+/// The first candidate that runs and is new enough for the bindings. A
+/// bundled fzf that cannot start — its exec bit lost, the wrong architecture
+/// copied in — must not hide a working one on `PATH`; and an fzf older than
+/// 0.40 (Ubuntu 22.04 packages 0.29, Debian 12 0.38) rejects
+/// `transform-header`, so it is skipped with a note rather than run into an
+/// error it would report as "nothing chosen". One whose `--version` itself
+/// fails — a bad `FZF_DEFAULT_OPTS` — is skipped the same way, by name.
+fn usable_fzf(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find_map(|c| {
+        let out = Command::new(c)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            eprintln!(
+                "# skipping {}: `fzf --version` failed (check FZF_DEFAULT_OPTS)",
+                c.display()
+            );
+            return None;
+        }
+        let version = String::from_utf8_lossy(&out.stdout);
+        if new_enough(&version) {
+            Some(c.clone())
+        } else {
+            let v = version.split_whitespace().next().unwrap_or("");
+            eprintln!(
+                "# skipping {}: fzf {v} is older than 0.40, which the picker needs",
+                c.display()
+            );
+            None
+        }
+    })
+}
+
+/// Whether `fzf --version` output names 0.40 or later. Output this cannot read
+/// counts as new enough: fzf gets to try, rather than being refused on a guess.
+fn new_enough(version: &str) -> bool {
+    let first = version.split_whitespace().next().unwrap_or("");
+    let mut parts = first.split('.').map(|n| n.parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (0, 40),
+        _ => true,
+    }
 }
 
 #[cfg(test)]
@@ -153,17 +239,70 @@ mod tests {
     #[test]
     fn a_bundled_fzf_beside_the_binary_is_preferred() {
         let d = install_dir("bundled", true);
-        let got = fzf_program(Some(&d.join("cs")));
-        assert_eq!(got, std::fs::canonicalize(&d).unwrap().join("fzf"));
+        let got = fzf_candidates(Some(&d.join("cs")));
+        let bundled = std::fs::canonicalize(&d).unwrap().join("fzf");
+        assert_eq!(got, vec![bundled, PathBuf::from("fzf")]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn without_a_bundled_fzf_the_path_is_searched() {
         let d = install_dir("unbundled", false);
-        assert_eq!(fzf_program(Some(&d.join("cs"))), PathBuf::from("fzf"));
-        assert_eq!(fzf_program(None), PathBuf::from("fzf"));
+        assert_eq!(fzf_candidates(Some(&d.join("cs"))), vec![PathBuf::from("fzf")]);
+        assert_eq!(fzf_candidates(None), vec![PathBuf::from("fzf")]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_fzf_that_cannot_start_or_is_too_old_is_passed_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = install_dir("versions", false);
+        let stub = |name: &str, body: &str, mode: u32| {
+            let p = d.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+            p
+        };
+        // Lost its exec bit, as an archive unpacked by hand can.
+        let broken = stub("broken", "#!/bin/sh\necho 0.77.0\n", 0o644);
+        let old = stub("old", "#!/bin/sh\necho '0.38.0 (debian)'\n", 0o755);
+        let new = stub("new", "#!/bin/sh\necho '0.77.0 (d93e5f50)'\n", 0o755);
+        assert_eq!(usable_fzf(&[broken.clone(), old.clone(), new.clone()]), Some(new));
+        assert_eq!(usable_fzf(&[broken, old]), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_fzfs_own_error_exit_counts_as_a_failure() {
+        assert!(fzf_failed(Some(2)));
+        assert!(!fzf_failed(Some(0)));
+        assert!(!fzf_failed(Some(1)), "no match is not a failure");
+        assert!(!fzf_failed(Some(130)), "Esc is not a failure");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_fzf_whose_version_check_fails_is_passed_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = install_dir("badopts", false);
+        let p = d.join("fzf");
+        std::fs::write(&p, "#!/bin/sh\necho 'unknown option: --bogus' >&2\nexit 2\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(usable_fzf(&[p]), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn fzf_versions_are_compared_as_numbers() {
+        assert!(new_enough("0.40.0"));
+        assert!(!new_enough("0.38.0"), "transform-header arrived in 0.40");
+        assert!(!new_enough("0.39.0"));
+        assert!(new_enough("0.77.0 (d93e5f50)"));
+        assert!(new_enough("1.0"));
+        assert!(!new_enough("0.29.0 (devel)"));
+        assert!(!new_enough("0.9.0"));
+        assert!(new_enough("HEAD-abc"), "unreadable output lets fzf try");
     }
 
     #[cfg(unix)]
@@ -173,8 +312,8 @@ mod tests {
         let bin = install_dir("bin", false);
         std::fs::remove_file(bin.join("cs")).unwrap();
         std::os::unix::fs::symlink(d.join("cs"), bin.join("cs")).unwrap();
-        let got = fzf_program(Some(&bin.join("cs")));
-        assert_eq!(got, std::fs::canonicalize(&d).unwrap().join("fzf"));
+        let got = fzf_candidates(Some(&bin.join("cs")));
+        assert_eq!(got[0], std::fs::canonicalize(&d).unwrap().join("fzf"));
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&bin);
     }
@@ -250,6 +389,10 @@ mod tests {
     fn alt_enter_hands_the_terminal_to_claude_code() {
         let b = arg_starting("--bind=alt-enter:");
         assert!(b.contains("become("), "resume must replace fzf, not nest under it: {b}");
+        assert!(
+            b.contains("</dev/tty >/dev/tty)"),
+            "become inherits fzf's stdout, cs's capture pipe; the terminal must be handed over: {b}"
+        );
         assert!(b.contains("resume {1}"), "{b}");
     }
 
