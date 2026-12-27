@@ -355,3 +355,35 @@ fn a_relative_link_is_judged_from_its_own_directory_not_the_callers() {
     assert!(!o.status.success(), "another program's relative link must be refused");
     assert_eq!(std::fs::read_link(bin.join("cs")).unwrap(), PathBuf::from("other/cs"));
 }
+
+#[test]
+fn staging_left_by_a_killed_run_is_swept_but_a_live_runs_is_not() {
+    let w = World::new();
+    let (dir, bin) = w.default_dirs();
+    let parent = dir.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&parent).unwrap();
+    // A run that has exited: its pid names no process any more.
+    let gone = Command::new("true").spawn().unwrap();
+    let gone_pid = gone.id();
+    let _ = { gone }.wait();
+    let stale = parent.join(format!(".cs-search-stage.{gone_pid}.abc123"));
+    std::fs::create_dir_all(stale.join("old")).unwrap();
+    std::fs::write(stale.join("old/.cs-search-install"), "").unwrap();
+    // Left by an earlier installer that did not put a pid in the name.
+    let unnamed = parent.join(".cs-search-stage.XyZ123");
+    std::fs::create_dir_all(unnamed.join("new")).unwrap();
+    // A run still going: this test process stands in for it.
+    let live = parent.join(format!(".cs-search-stage.{}.def456", std::process::id()));
+    std::fs::create_dir_all(live.join("old")).unwrap();
+    // Dead, but what it moved aside is not an install of ours: kept.
+    let foreign = parent.join(format!(".cs-search-stage.{gone_pid}.ghi789"));
+    std::fs::create_dir_all(foreign.join("old")).unwrap();
+    std::fs::write(foreign.join("old/data"), "keep me").unwrap();
+
+    let o = w.install(&dir, &bin);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!stale.exists(), "a dead run's staging is swept");
+    assert!(!unnamed.exists(), "staging from before pids were recorded is swept");
+    assert!(live.exists(), "a live run's staging is left alone");
+    assert_eq!(std::fs::read_to_string(foreign.join("old/data")).unwrap(), "keep me");
+}

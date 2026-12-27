@@ -116,6 +116,24 @@ cleanup() {
   [ -z "${work:-}" ] || rm -rf "$work"
 }
 
+# Staging directories left by an earlier run killed between its two renames,
+# which nothing else would ever remove. Each carries its run's pid in its name
+# (.cs-search-stage.<pid>.XXXXXX); one whose process still exists is a run in
+# progress and is left alone. A moved-aside install inside is removed only if
+# it carries the marker, the same rule cleanup() follows.
+sweep_stale_stages() {
+  for left in "$(dirname "$dir")"/.cs-search-stage.*; do
+    [ -d "$left" ] || continue
+    owner=${left##*/.cs-search-stage.}
+    owner=${owner%%.*}
+    case "$owner" in
+      '' | *[!0-9]*) ;;
+      *) if ps -p "$owner" >/dev/null 2>&1; then continue; fi ;;
+    esac
+    if [ ! -e "$left/old" ] || [ -f "$left/old/$MARKER" ]; then rm -rf "$left"; fi
+  done
+}
+
 main() {
   repo=https://github.com/dsasante1/cs-search
   base=${CS_RELEASE_URL:-$repo/releases/latest/download}
@@ -154,7 +172,8 @@ main() {
   # under names nobody else can be using.
   mkdir -p "$(dirname "$dir")" "$bin" || die "cannot create $(dirname "$dir") or $bin"
   check_paths
-  stage=$(mktemp -d "$(dirname "$dir")/.cs-search-stage.XXXXXX")
+  sweep_stale_stages
+  stage=$(mktemp -d "$(dirname "$dir")/.cs-search-stage.$$.XXXXXX")
   cp -R "$work/$name" "$stage/new"
   if [ -e "$dir" ]; then mv "$dir" "$stage/old"; fi
   mv "$stage/new" "$dir"
