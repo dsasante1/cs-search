@@ -7,18 +7,15 @@
 //! The archive holds stub scripts rather than real binaries; nothing here
 //! touches the network or the caller's home.
 
-#![cfg(unix)]
+// Linux only: the installer has no macOS archive to fetch yet and refuses
+// there, by design.
+#![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const TARGETS: &[&str] = &[
-    "x86_64-unknown-linux-musl",
-    "aarch64-unknown-linux-musl",
-    "x86_64-apple-darwin",
-    "aarch64-apple-darwin",
-];
+const TARGETS: &[&str] = &["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
 
 const SCRIPT: &str = include_str!("../site/install.sh");
 

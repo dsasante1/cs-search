@@ -1,4 +1,4 @@
-# On a version tag: test, build static binaries for Linux and macOS, bundle
+# On a version tag: test, build static Linux binaries, bundle
 # each with the pinned fzf (scripts/package.sh), and publish a GitHub release.
 # site/install.sh downloads from the latest release, so tagging is releasing.
 name: release
@@ -29,8 +29,9 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, fzf: linux_amd64, test: true }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, fzf: linux_arm64, test: true }
-          - { target: aarch64-apple-darwin, os: macos-latest, fzf: darwin_arm64, test: true }
-          - { target: x86_64-apple-darwin, os: macos-latest, fzf: darwin_amd64, test: false }
+          # No macOS builds for now: GitHub's hosted macOS runners repeatedly
+          # never picked the jobs up ("capacity constraints"), so the release
+          # could not publish at all. Mac users build from source (README).
     runs-on: ${{ matrix.os }}
     # A hung build or test should fail the release, not hold a runner for six hours.
     timeout-minutes: 45
