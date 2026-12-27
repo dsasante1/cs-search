@@ -9,7 +9,7 @@
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{Span, Timestamp, ZonedDateTime};
+use jiff::{Span, Timestamp};
 
 /// What a date spec may look like, for error messages and the usage text.
 pub const FORMS: &str = "YYYY-MM-DD, today, yesterday, 7d, 2w, 3m, 1y, last-week, last-month";
@@ -21,12 +21,27 @@ pub fn resolve(spec: &str) -> Result<String, String> {
 
 /// Today's date in the local zone.
 pub fn today() -> Date {
-    ZonedDateTime::now().date()
+    Timestamp::now().to_zoned_datetime(local_zone()).date()
 }
 
 /// A moment as the listings print it: local time, to the minute.
 pub fn local_minute(t: Timestamp) -> String {
-    t.to_zoned_datetime(TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string()
+    t.to_zoned_datetime(local_zone()).strftime("%Y-%m-%d %H:%M").to_string()
+}
+
+/// The local zone, resolved once. A `TZ` that names no zone falls back to the
+/// system's own (`/etc/localtime`), as chrono did; jiff alone would fall back
+/// to UTC, and every time a listing prints would shift on a non-UTC machine.
+fn local_zone() -> TimeZone {
+    static ZONE: std::sync::OnceLock<TimeZone> = std::sync::OnceLock::new();
+    ZONE.get_or_init(|| zone_for(std::env::var_os("TZ").as_deref().map(|v| v.as_encoded_bytes())))
+        .clone()
+}
+
+fn zone_for(tz: Option<&[u8]>) -> TimeZone {
+    TimeZone::try_system_with_tz_env(tz)
+        .or_else(|_| TimeZone::try_system_with_tz_env(None))
+        .unwrap_or(TimeZone::UTC)
 }
 
 /// A file time as the listings print it; empty if it cannot be represented.
@@ -67,7 +82,9 @@ fn relative(s: &str, today: Date) -> Option<Date> {
         "y" => Span::new().try_years(n),
         _ => return None,
     };
-    today.checked_sub(span.ok()?).ok()
+    // Further back than the calendar reaches is "since the beginning", which
+    // is what chrono's far-past answer meant too: it sorts before every stamp.
+    Some(span.ok().and_then(|s| today.checked_sub(s).ok()).unwrap_or(Date::MIN))
 }
 
 fn absolute(s: &str) -> Option<Date> {
@@ -118,6 +135,25 @@ mod tests {
 
     /// A month is a calendar step, so subtracting one from the 31st cannot land
     /// on a day September does not have.
+    #[test]
+    fn a_span_past_the_calendar_means_since_the_beginning() {
+        for spec in ["20000y", "99999999d", "4294967296d", "200000m"] {
+            let d = day(spec);
+            assert!(d.as_str() < "0000", "{spec} → {d}: must sort before every real stamp");
+        }
+    }
+
+    /// An unresolvable TZ uses the system zone, not UTC.
+    #[test]
+    fn an_unknown_tz_falls_back_to_the_system_zone() {
+        let at = Timestamp::from_second(1_800_000_000).unwrap();
+        let offset = |z: TimeZone| z.to_offset(at);
+        assert_eq!(offset(zone_for(Some(b"Bogus/Zone"))), offset(zone_for(None)));
+        assert_eq!(offset(zone_for(Some(b"garbage!!"))), offset(zone_for(None)));
+        // A valid TZ still wins over the system zone.
+        assert_eq!(offset(zone_for(Some(b"Asia/Kolkata"))).seconds(), 19_800);
+    }
+
     #[test]
     fn months_land_on_a_real_date() {
         let halloween = jiff::civil::date(2026, 10, 31);
