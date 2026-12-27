@@ -551,12 +551,10 @@ search rather than filtering what is already on screen.
 curl -fsSL https://dsasante1.github.io/cs-search/install.sh | sh
 ```
 
-That downloads the latest release for Linux (x86_64, arm64) or macOS (Intel,
-Apple Silicon), checks it against its published SHA-256, unpacks it into
-`~/.local/share/cs-search` and links `~/.local/bin/cs` to it. Nothing else is
-needed: the Linux binaries are fully static, the macOS ones need only the
-system libraries every Mac has, and the archive carries the fzf the picker was
-tested with. That fzf stays beside `cs`, off your `PATH`, so an fzf you already
+That downloads the latest release for Linux (x86_64 or arm64), checks it
+against its published SHA-256, unpacks it into `~/.local/share/cs-search` and
+links `~/.local/bin/cs` to it. Nothing else is needed: the binaries are fully
+static, and the archive carries the fzf the picker was tested with. That fzf stays beside `cs`, off your `PATH`, so an fzf you already
 have is neither replaced nor shadowed; if it cannot start, the one on `PATH` is
 used instead. Running the same command again upgrades; deleting that directory
 and the link uninstalls. `CS_INSTALL_DIR` and `CS_BIN_DIR` move the two places.
@@ -564,9 +562,7 @@ The installer refuses an install directory it did not create, since upgrades
 replace it whole, and will not overwrite a `cs` that is not its own link — the
 `cs` launcher Coursier installs, for one. The archives are also on the
 [releases page](https://github.com/dsasante1/cs-search/releases) for unpacking
-by hand — on macOS, one downloaded through a browser is quarantined by
-Gatekeeper until `xattr -d com.apple.quarantine cs fzf`, because the binaries
-are not signed.
+by hand. There is no macOS build yet: on a Mac, build from source as below.
 
 From source, with a Rust toolchain:
 
