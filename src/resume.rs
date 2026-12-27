@@ -17,6 +17,19 @@ use crate::show;
 use std::process::Command;
 
 pub fn run(id: &str) -> i32 {
+    resume(id, false)
+}
+
+/// From the picker: the session gets the terminal whatever `cs`'s own stdin
+/// and stdout were. A picker opened from a launcher (stdin /dev/null) or with
+/// its output piped (`cs -i x | tee log`) still drew fzf on /dev/tty; Claude
+/// Code inheriting those descriptors would start without a keyboard or draw
+/// into the pipe. A `cs resume` run by hand keeps the descriptors it was given.
+pub fn run_on_terminal(id: &str) -> i32 {
+    resume(id, true)
+}
+
+fn resume(id: &str, on_terminal: bool) -> i32 {
     if id.is_empty() {
         eprintln!("cs resume <session-id>");
         return 2;
@@ -45,7 +58,32 @@ pub fn run(id: &str) -> i32 {
         }
     }
 
+    if on_terminal {
+        attach_terminal(&mut cmd);
+    }
     launch(cmd)
+}
+
+/// Point the command's stdin and stdout at the controlling terminal where
+/// they are not one already. Without a terminal to open, nothing changes.
+fn attach_terminal(cmd: &mut Command) {
+    use std::io::IsTerminal;
+    let (stdin, stdout) = (std::io::stdin().is_terminal(), std::io::stdout().is_terminal());
+    if stdin && stdout {
+        return;
+    }
+    let Ok(tty) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty") else {
+        eprintln!("# no terminal to hand to Claude Code; resuming with this process's streams");
+        return;
+    };
+    if !stdin {
+        if let Ok(t) = tty.try_clone() {
+            cmd.stdin(t);
+        }
+    }
+    if !stdout {
+        cmd.stdout(tty);
+    }
 }
 
 /// Replace this process with `cmd`; returns only if that failed. Anything this

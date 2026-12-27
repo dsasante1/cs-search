@@ -1536,6 +1536,39 @@ fn alt_enter_resumes_the_chosen_session_and_exits_with_its_status() {
     assert!(picker_state_left(&c).is_empty(), "left behind: {:?}", picker_state_left(&c));
 }
 
+/// The picker hands Claude Code the terminal even when cs's own stdin or
+/// stdout is not one — launched with stdin from /dev/null, or piped into tee.
+/// Needs a controlling terminal, which `script` provides; skipped without it.
+#[cfg(target_os = "linux")]
+#[test]
+fn alt_enter_hands_the_terminal_over_whatever_cs_was_given() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("skipped: no `script` to provide a terminal");
+        return;
+    }
+    let c = Corpus::new();
+    let seen = c.root.join("seen");
+    let fzf = format!("{FZF_VERSION}; {FZF_ALT_ENTER}");
+    let claude = format!(
+        r#"if [ -t 0 ]; then i=in-tty; else i=in-not; fi; if [ -t 1 ]; then o=out-tty; else o=out-not; fi; echo "$i $o" > '{}'"#,
+        seen.display()
+    );
+    let path = stubs(&c, &[("fzf", &fzf), ("claude", &claude)]);
+    let cs = env!("CARGO_BIN_EXE_cs");
+    for redirect in ["</dev/null", "| cat"] {
+        let _ = std::fs::remove_file(&seen);
+        let out = Command::new("script")
+            .args(["-qec", &format!("'{cs}' -i needle {redirect}"), "/dev/null"])
+            .env("CLAUDE_HOME", &c.root)
+            .env("TMPDIR", &c.root)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let got = std::fs::read_to_string(&seen).unwrap_or_default();
+        assert_eq!(got.trim(), "in-tty out-tty", "with {redirect}: {out:?}");
+    }
+}
+
 /// A session killed by a signal after alt-enter kills cs the same way: the
 /// shell sees 128 + signal, not a success.
 #[cfg(unix)]

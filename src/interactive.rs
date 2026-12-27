@@ -23,12 +23,20 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// `None` means no fzf could run the picker — none found, all too old, or the
-/// one started failed by itself (it has printed why); the caller decides
-/// whether that is an error (`-i` was asked for) or a reason to print results
-/// instead. After alt-enter this process becomes Claude Code and does not
-/// return at all, unless starting it failed.
-pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Option<i32> {
+/// Why the picker could not run; the caller decides whether that is an error
+/// (`-i` was asked for) or a reason to print results instead, and says which.
+pub enum Unavailable {
+    /// No fzf found, all too old, or the one started failed by itself (it has
+    /// printed why).
+    Fzf,
+    /// No private directory for the picker's state (already reported).
+    StateDir,
+}
+
+/// The picker's exit code, or why there was no picker. After alt-enter this
+/// process becomes Claude Code and does not return at all, unless starting it
+/// failed.
+pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Result<i32, Unavailable> {
     let exe =
         std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "cs".into());
     let dir = match picker::StateDir::create() {
@@ -38,7 +46,7 @@ pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Option<i32> {
                 "cs: no private directory for the picker under {}: {e}",
                 std::env::temp_dir().display()
             );
-            return None;
+            return Err(Unavailable::StateDir);
         }
     };
     let state = dir.state();
@@ -49,7 +57,7 @@ pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Option<i32> {
     let spawned = usable_fzf(&candidates).and_then(|fzf| {
         Command::new(fzf).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()
     });
-    let mut child = spawned?;
+    let mut child = spawned.ok_or(Unavailable::Fzf)?;
 
     if let Some(mut stdin) = child.stdin.take() {
         let mut buf: Vec<u8> = Vec::new();
@@ -59,14 +67,14 @@ pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Option<i32> {
 
     let out = child.wait_with_output();
     drop(dir);
-    let Ok(out) = out else { return Some(1) };
+    let Ok(out) = out else { return Ok(1) };
     if out.status.code().is_none() {
         // Killed by a signal: not a choice, and not a success.
-        return Some(crate::resume::exit_code(out.status));
+        return Ok(crate::resume::exit_code(out.status));
     }
     if fzf_failed(out.status.code()) {
         // fzf has printed why; the caller falls back as if there were no fzf.
-        return None;
+        return Err(Unavailable::Fzf);
     }
 
     // --print-query puts the final query first, so the transcript is opened
@@ -77,17 +85,17 @@ pub fn run(rows: &[Row], opts: &Opts, re: &Regex) -> Option<i32> {
     let query = lines.next().unwrap_or("").to_owned();
     let key = lines.next().unwrap_or("").to_owned();
     let Some(sid) = lines.next().and_then(|l| l.split('\t').next()).map(str::trim) else {
-        return Some(0);
+        return Ok(0);
     };
     if sid.is_empty() {
-        return Some(0);
+        return Ok(0);
     }
     if key == "alt-enter" {
-        return Some(crate::resume::run(sid));
+        return Ok(crate::resume::run_on_terminal(sid));
     }
 
     let jump = show::pattern(&query);
-    Some(show::run_with(
+    Ok(show::run_with(
         sid,
         &show::ShowOpts { highlight: jump.clone(), at: jump, pager: true, ..Default::default() },
     ))

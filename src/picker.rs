@@ -28,7 +28,17 @@ pub struct StateDir {
 
 impl StateDir {
     pub fn create() -> std::io::Result<Self> {
-        let base = std::env::temp_dir();
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    fn create_in(base: &Path) -> std::io::Result<Self> {
+        let made = Self::make(base)?;
+        #[cfg(target_os = "linux")]
+        sweep_dead(base, &made.dir);
+        Ok(made)
+    }
+
+    fn make(base: &Path) -> std::io::Result<Self> {
         for attempt in 0..32u32 {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -49,6 +59,45 @@ impl StateDir {
 
     pub fn state(&self) -> PathBuf {
         self.dir.join("state.json")
+    }
+}
+
+/// Picker directories whose `cs` died before it could remove them — closed
+/// terminal, SIGTERM — which nothing else would ever clean up. Only a
+/// directory of the same owner as the one just made, named for a pid with no
+/// process in /proc, and untouched for a day, is removed; links are not
+/// followed. The age matters: /proc only shows this pid namespace, so a picker
+/// in another container sharing TMPDIR, or on another host sharing it over
+/// NFS, looks dead while it runs — but not a day idle. Without /proc mounted
+/// (a chroot) nothing can be told apart and nothing is swept.
+#[cfg(target_os = "linux")]
+fn sweep_dead(base: &Path, ours: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    const IDLE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    if !Path::new("/proc/self").exists() {
+        return;
+    }
+    let idle = |p: &Path| match std::fs::symlink_metadata(p).and_then(|m| m.modified()) {
+        Ok(t) => t.elapsed().is_ok_and(|e| e > IDLE),
+        Err(_) => true,
+    };
+    let Ok(me) = std::fs::metadata(ours).map(|m| m.uid()) else { return };
+    let Ok(entries) = std::fs::read_dir(base) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix("cs-picker-")) else {
+            continue;
+        };
+        let Some((pid, _)) = rest.split_once('-') else { continue };
+        let Ok(pid) = pid.parse::<u32>() else { continue };
+        if Path::new("/proc").join(pid.to_string()).exists() {
+            continue;
+        }
+        // symlink_metadata: a link named like ours is never followed.
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        if m.is_dir() && m.uid() == me && idle(&e.path()) && idle(&e.path().join("state.json")) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
     }
 }
 
@@ -278,6 +327,55 @@ mod tests {
         }
         drop(d);
         assert!(!dir.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dead_pickers_directory_is_swept_but_a_live_ones_is_not() {
+        let base = std::env::temp_dir().join(format!("cs-sweep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let gone = std::process::Command::new("true").spawn().unwrap();
+        let gone_pid = gone.id();
+        let _ = { gone }.wait();
+        let two_days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(172_800);
+        let age = |p: &Path| {
+            std::fs::File::open(p).unwrap().set_modified(two_days_ago).unwrap();
+        };
+        let dead = base.join(format!("cs-picker-{gone_pid}-abc0"));
+        std::fs::create_dir_all(&dead).unwrap();
+        std::fs::write(dead.join("state.json"), "{}").unwrap();
+        age(&dead.join("state.json"));
+        age(&dead);
+        // Dead by /proc, but touched recently: possibly a picker this process
+        // cannot see (another pid namespace), so kept.
+        let recent = base.join(format!("cs-picker-{gone_pid}-ghi0"));
+        std::fs::create_dir_all(&recent).unwrap();
+        // Alive (this test process) and as idle as the dead one: only /proc
+        // keeps it.
+        let live = base.join(format!("cs-picker-{}-def0", std::process::id()));
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("state.json"), "{}").unwrap();
+        age(&live.join("state.json"));
+        age(&live);
+        // Dead and its directory old, but its state toggled recently: a picker
+        // in use somewhere this process cannot see.
+        let toggled = base.join(format!("cs-picker-{gone_pid}-jkl0"));
+        std::fs::create_dir_all(&toggled).unwrap();
+        std::fs::write(toggled.join("state.json"), "{}").unwrap();
+        age(&toggled);
+        // Not a picker directory at all, and an old-style state file: untouched.
+        let other = base.join(format!("cs-picker-{gone_pid}.json"));
+        std::fs::write(&other, "{}").unwrap();
+
+        let made = StateDir::create_in(&base).unwrap();
+        assert!(!dead.exists(), "a dead picker's directory, a day idle, is swept");
+        assert!(recent.exists(), "a recently used one is kept even if its pid is not visible");
+        assert!(live.exists(), "a live picker's directory is kept");
+        assert!(toggled.exists(), "a recently toggled one is kept, whatever its directory's age");
+        assert!(other.exists());
+        drop(made);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
