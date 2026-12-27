@@ -10,8 +10,14 @@ on:
 permissions:
   contents: read
 
+# No concurrency group: GitHub keeps one pending run per group and cancels
+# it when another arrives, which would leave a tag with no release. Two runs
+# in flight can each believe they are the highest (a release is a hidden draft
+# while its assets upload), so the last step re-points "latest" at the highest
+# published stable release, whichever run gets there last.
+
 env:
-  # The fzf every archive ships. The picker needs 0.38+; bump deliberately,
+  # The fzf every archive ships. The picker needs 0.40+; bump deliberately,
   # after running the picker against the new version.
   FZF_VERSION: 0.77.0
 
@@ -48,13 +54,58 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - name: Create the release
+        # bash, not the default `bash -e`: pipefail, so a failed `gh release
+        # list` stops here instead of reading as "no releases" and --latest.
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          # A re-run after a later step failed finds its release already made;
+          # creating it again would fail and the re-point would never run. It
+          # is accepted only if published with every archive: a release drafted
+          # by hand, or left a draft by a killed upload, would otherwise turn
+          # green while install.sh 404s. Nothing is re-uploaded over published
+          # assets, which a re-run would rebuild with different bytes.
+          if info=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,assets 2>/dev/null); then
+            if [ "$(jq -r .isDraft <<<"$info")" = true ]; then
+              echo "::error::release $GITHUB_REF_NAME exists as a draft; delete it and re-run"
+              exit 1
+            fi
+            missing=
+            for f in dist/*; do
+              n=$(basename "$f")
+              jq -e --arg n "$n" '.assets | map(.name) | index($n)' <<<"$info" >/dev/null ||
+                missing="$missing $n"
+            done
+            if [ -n "$missing" ]; then
+              echo "::error::release $GITHUB_REF_NAME exists without:$missing; delete it and re-run"
+              exit 1
+            fi
+            echo "release $GITHUB_REF_NAME already published with every archive"
+            exit 0
+          fi
+          flags=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+            --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName' |
+            scripts/release-flags.sh "$GITHUB_REF_NAME")
+          echo "release flags: $flags"
+          # $flags is deliberately unquoted: it is a list of flags.
+          gh release create "$GITHUB_REF_NAME" dist/* $flags \
             --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+      - name: Point latest at the highest stable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          highest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+            --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName' |
+            scripts/release-flags.sh --highest)
+          if [ -n "$highest" ]; then
+            gh release edit "$highest" --repo "$GITHUB_REPOSITORY" --latest
+          fi

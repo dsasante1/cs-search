@@ -2,10 +2,16 @@
 # step; the GIF is committed, regenerated locally by site/record.sh.
 name: pages
 
+# The page's install command downloads from the latest release, so the site
+# is not published until one exists: a push to main before the first tag
+# skips the deploy, and the release workflow finishing triggers it instead.
 on:
   push:
     branches: [main]
     paths: [site/**, .github/workflows/pages.yml]
+  workflow_run:
+    workflows: [release]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -19,15 +25,33 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - id: release
+        name: A release exists to install
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::no release yet; the site deploys when the release workflow finishes"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.release.outputs.exists == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - if: steps.release.outputs.exists == 'true'
+        uses: actions/configure-pages@v5
+      - if: steps.release.outputs.exists == 'true'
+        uses: actions/upload-pages-artifact@v3
         with:
           path: site
-      - id: deployment
+      - if: steps.release.outputs.exists == 'true'
+        id: deployment
         uses: actions/deploy-pages@v4
