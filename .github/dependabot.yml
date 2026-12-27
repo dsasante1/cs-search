@@ -1,0 +1,25 @@
+# Keeps the SHA-pinned actions and Cargo.lock from going stale. Weekly and
+# grouped, so it is one PR per ecosystem rather than one per crate; CI runs
+# on each like any other PR.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        patterns: ['*']
+    commit-message:
+      prefix: chore
+      include: scope
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: chore
+      include: scope
